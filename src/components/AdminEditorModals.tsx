@@ -1,8 +1,11 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
+  ImagePlus,
   Music,
+  Plus,
   RotateCcw,
   RotateCw,
+  Save,
   Sparkles,
   Trash2,
   Type,
@@ -10,7 +13,14 @@ import {
   X,
   ZoomIn,
 } from 'lucide-react';
-import type { BlockStyle, FrameTransform, SiteConfig } from '../types.ts';
+import type {
+  BlockStyle,
+  ContactFolder,
+  FolderPhoto,
+  FrameTransform,
+  HighlightItem,
+  SiteConfig,
+} from '../types.ts';
 import { ImageColorPicker } from './ImageColorPicker.tsx';
 
 export type AdminEditorTarget =
@@ -22,8 +32,11 @@ export type AdminEditorTarget =
   | { kind: 'bio2Text' }
   | { kind: 'contactMainText' }
   | { kind: 'contactLink'; index: 0 | 1 }
+  | { kind: 'contactFoldersTitle' }
+  | { kind: 'contactFolder'; folderId: string }
   | { kind: 'creditBioText' }
   | { kind: 'writeReviewText' }
+  | { kind: 'highlight'; highlightId: string }
   | {
       kind: 'blockStyle';
       key: keyof SiteConfig['blockStyles'];
@@ -94,10 +107,18 @@ export function AdminEditorModals({
   onSaveConfig,
 }: AdminEditorModalsProps) {
   const [uploading, setUploading] = useState(false);
+  const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [googleFontUrl, setGoogleFontUrl] = useState(config.font.sourceUrl || '');
   const [googleFontFamily, setGoogleFontFamily] = useState(config.font.family || '');
+  const [activeHighlightId, setActiveHighlightId] = useState<string>('');
+  const [confirmDeleteHighlight, setConfirmDeleteHighlight] = useState(false);
+  const [activeFolderId, setActiveFolderId] = useState<string>('');
+  const [confirmDeleteFolder, setConfirmDeleteFolder] = useState(false);
   const fileRef = useRef<HTMLInputElement | null>(null);
+  const highlightGalleryInputRef = useRef<HTMLInputElement | null>(null);
+  const folderGalleryInputRef = useRef<HTMLInputElement | null>(null);
+  const snapshotRef = useRef<SiteConfig | null>(null);
   const dragStateRef = useRef<{
     active: boolean;
     startX: number;
@@ -106,7 +127,86 @@ export function AdminEditorModals({
     originY: number;
   }>({ active: false, startX: 0, startY: 0, originX: 0, originY: 0 });
 
+  useEffect(() => {
+    if (target) {
+      snapshotRef.current = JSON.parse(JSON.stringify(config)) as SiteConfig;
+      setGoogleFontUrl(config.font.sourceUrl || '');
+      setGoogleFontFamily(config.font.family || '');
+      setError('');
+      setConfirmDeleteHighlight(false);
+      setConfirmDeleteFolder(false);
+
+      if (target.kind === 'highlight') {
+        if (target.highlightId === 'new') {
+          const newId = `hl-${Date.now()}-${Math.random().toString(16).slice(2, 7)}`;
+          setActiveHighlightId(newId);
+          const created: HighlightItem = {
+            id: newId,
+            title: 'ไฮไลท์',
+            coverUrl: '',
+            images: [],
+          };
+          void onSaveConfig((prev) => ({
+            ...prev,
+            highlights: [...(prev.highlights || []), created],
+          }));
+        } else {
+          setActiveHighlightId(target.highlightId);
+        }
+      } else {
+        setActiveHighlightId('');
+      }
+
+      if (target.kind === 'contactFolder') {
+        if (target.folderId === 'new') {
+          const newFolderId = `fld-${Date.now()}-${Math.random().toString(16).slice(2, 7)}`;
+          setActiveFolderId(newFolderId);
+          const createdFolder: ContactFolder = {
+            id: newFolderId,
+            title: 'โฟลเดอร์ใหม่',
+            coverUrl: '',
+            photos: [],
+          };
+          void onSaveConfig((prev) => ({
+            ...prev,
+            contactFolders: [...(prev.contactFolders || []), createdFolder],
+          }));
+        } else {
+          setActiveFolderId(target.folderId);
+        }
+      } else {
+        setActiveFolderId('');
+      }
+    } else {
+      snapshotRef.current = null;
+      setActiveHighlightId('');
+      setConfirmDeleteHighlight(false);
+      setActiveFolderId('');
+      setConfirmDeleteFolder(false);
+    }
+    // Intentionally snapshot only when target modal opens/changes
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [target]);
+
   if (!target) return null;
+
+  const handleCancel = () => {
+    if (snapshotRef.current) {
+      const original = snapshotRef.current;
+      void onSaveConfig(() => original);
+    }
+    onClose();
+  };
+
+  const handleExplicitSave = async () => {
+    setSaving(true);
+    try {
+      await onSaveConfig((prev) => ({ ...prev }));
+      onClose();
+    } finally {
+      setSaving(false);
+    }
+  };
 
   const availableImages: { label: string; url: string }[] = [];
   if (config.profileImageUrl) availableImages.push({ label: 'รูปโปรไฟล์', url: config.profileImageUrl });
@@ -159,7 +259,7 @@ export function AdminEditorModals({
       />
 
       <ImageColorPicker
-        label="สีขอบลูกไม้"
+        label="สีขอบบล็อคและโบว์"
         value={style.laceColor}
         onChange={(hex) => onChangeStyle({ ...style, laceColor: hex })}
         availableImages={availableImages}
@@ -1165,19 +1265,591 @@ export function AdminEditorModals({
           </div>
         )}
 
+        {target.kind === 'highlight' && (() => {
+          const currentHl = (config.highlights || []).find((h) => h.id === activeHighlightId);
+          if (!currentHl) return null;
+
+          const updateHighlight = (patch: Partial<HighlightItem>) => {
+            void onSaveConfig((prev) => ({
+              ...prev,
+              highlights: (prev.highlights || []).map((h) =>
+                h.id === currentHl.id ? { ...h, ...patch } : h,
+              ),
+            }));
+          };
+
+          const handleUploadMultipleHighlightImages = async (files: FileList | null) => {
+            if (!files || files.length === 0) return;
+            setUploading(true);
+            setError('');
+            try {
+              const uploadedUrls: string[] = [];
+              for (const file of Array.from(files)) {
+                const { url } = await uploadAdminFile(file, adminPin);
+                uploadedUrls.push(url);
+              }
+              void onSaveConfig((prev) => ({
+                ...prev,
+                highlights: (prev.highlights || []).map((h) => {
+                  if (h.id !== currentHl.id) return h;
+                  const nextImages = [...h.images, ...uploadedUrls];
+                  return {
+                    ...h,
+                    coverUrl: h.coverUrl || uploadedUrls[0] || '',
+                    images: nextImages,
+                  };
+                }),
+              }));
+            } catch (err) {
+              setError(err instanceof Error ? err.message : 'อัปโหลดภาพไม่สำเร็จ');
+            } finally {
+              setUploading(false);
+            }
+          };
+
+          return (
+            <div className="space-y-4">
+              <div className="flex items-center justify-between">
+                <h3 className="text-base font-bold text-[#5C3A47]">
+                  {target.highlightId === 'new' ? 'เพิ่มไฮไลท์ใหม่' : 'แก้ไขไฮไลท์'}
+                </h3>
+                <button
+                  type="button"
+                  onClick={handleCancel}
+                  className="flex h-9 w-9 items-center justify-center rounded-full text-[#8D5F71] hover:bg-pink-50"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-[#6D3B4E]">
+                  ชื่อไฮไลท์
+                </label>
+                <input
+                  type="text"
+                  maxLength={30}
+                  value={currentHl.title}
+                  onChange={(e) => updateHighlight({ title: e.target.value })}
+                  placeholder="เช่น รีวิวส่งจริง"
+                  className="w-full rounded-2xl border border-pink-200 bg-[#FFF9FB] px-3.5 py-2.5 text-sm text-[#5C3A47] outline-none focus:border-[#E685AA]"
+                />
+              </div>
+
+              {/* Cover image */}
+              <div className="rounded-2xl border border-pink-100 bg-[#FFF9FB] p-3">
+                <span className="mb-2 block text-xs font-semibold text-[#6D3B4E]">
+                  รูปปกไฮไลท์ (รูปภาพ / GIF)
+                </span>
+                <input
+                  ref={fileRef}
+                  type="file"
+                  accept="image/*,.gif"
+                  className="hidden"
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    if (file) {
+                      void handleUpload(file, (url) => (prev) => ({
+                        ...prev,
+                        highlights: (prev.highlights || []).map((h) =>
+                          h.id === currentHl.id ? { ...h, coverUrl: url } : h,
+                        ),
+                      }));
+                    }
+                    e.target.value = '';
+                  }}
+                />
+                <div className="flex items-center gap-3">
+                  <div className="h-16 w-16 shrink-0 overflow-hidden rounded-full border-2 border-pink-200 bg-white">
+                    {currentHl.coverUrl ? (
+                      <img
+                        src={currentHl.coverUrl}
+                        alt="ปกไฮไลท์"
+                        referrerPolicy="no-referrer"
+                        className="h-full w-full object-cover"
+                      />
+                    ) : (
+                      <div className="flex h-full w-full items-center justify-center text-xs text-[#BD839A]">
+                        ♡
+                      </div>
+                    )}
+                  </div>
+                  <div className="flex flex-1 flex-wrap gap-2">
+                    <button
+                      type="button"
+                      disabled={uploading}
+                      onClick={() => fileRef.current?.click()}
+                      className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-pink-200 bg-white px-3 text-xs font-semibold text-[#6D3B4E] hover:bg-pink-50"
+                    >
+                      <Upload className="h-3.5 w-3.5 text-[#DF749D]" />
+                      เปลี่ยนปก
+                    </button>
+                    {currentHl.coverUrl && (
+                      <button
+                        type="button"
+                        onClick={() => updateHighlight({ coverUrl: '' })}
+                        className="inline-flex min-h-[40px] items-center rounded-xl border border-pink-200 bg-white px-2.5 text-xs text-rose-500 hover:bg-rose-50"
+                      >
+                        ลบปก
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              {/* Story photos inside highlight */}
+              <div className="rounded-2xl border border-pink-100 bg-[#FFF9FB] p-3">
+                <div className="mb-2 flex items-center justify-between">
+                  <span className="text-xs font-semibold text-[#6D3B4E]">
+                    ภาพในไฮไลท์ ({currentHl.images.length} รูป)
+                  </span>
+                  <input
+                    ref={highlightGalleryInputRef}
+                    type="file"
+                    accept="image/*,.gif"
+                    multiple
+                    className="hidden"
+                    onChange={(e) => {
+                      void handleUploadMultipleHighlightImages(e.target.files);
+                      e.target.value = '';
+                    }}
+                  />
+                  <button
+                    type="button"
+                    disabled={uploading}
+                    onClick={() => highlightGalleryInputRef.current?.click()}
+                    className="inline-flex items-center gap-1 rounded-xl border border-pink-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-[#6D3B4E] hover:bg-pink-50"
+                  >
+                    <Plus className="h-3.5 w-3.5 text-[#DF749D]" />
+                    {uploading ? 'กำลังอัปโหลด...' : 'เพิ่มภาพ'}
+                  </button>
+                </div>
+
+                {currentHl.images.length === 0 ? (
+                  <button
+                    type="button"
+                    disabled={uploading}
+                    onClick={() => highlightGalleryInputRef.current?.click()}
+                    className="flex w-full flex-col items-center justify-center gap-1 rounded-xl border border-dashed border-pink-200 bg-white py-5 text-xs text-[#9B6B7D] hover:bg-pink-50/50"
+                  >
+                    <ImagePlus className="h-5 w-5 text-[#DF749D]" />
+                    <span>แตะเพื่อเพิ่มรูปภาพในไฮไลท์ (เลือกได้หลายรูป)</span>
+                  </button>
+                ) : (
+                  <div className="grid grid-cols-3 gap-2">
+                    {currentHl.images.map((imgUrl, idx) => (
+                      <div
+                        key={`${imgUrl}-${idx}`}
+                        className="group relative aspect-[3/4] overflow-hidden rounded-xl border border-pink-200 bg-white"
+                      >
+                        <img
+                          src={imgUrl}
+                          alt={`ภาพที่ ${idx + 1}`}
+                          referrerPolicy="no-referrer"
+                          className="h-full w-full object-cover"
+                        />
+                        <button
+                          type="button"
+                          onClick={() =>
+                            updateHighlight({
+                              images: currentHl.images.filter((_, i) => i !== idx),
+                            })
+                          }
+                          aria-label="ลบภาพนี้"
+                          className="absolute top-1 right-1 flex h-6 w-6 items-center justify-center rounded-full bg-white/90 text-rose-500 shadow-xs hover:bg-rose-50"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => updateHighlight({ coverUrl: imgUrl })}
+                          className="absolute inset-x-1 bottom-1 rounded-lg bg-white/90 py-0.5 text-[10px] font-semibold text-[#6D3B4E] shadow-xs hover:bg-pink-50"
+                        >
+                          ตั้งเป็นปก
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Delete highlight */}
+              {target.highlightId !== 'new' && (
+                <div className="flex justify-end">
+                  {confirmDeleteHighlight ? (
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await onSaveConfig((prev) => ({
+                            ...prev,
+                            highlights: (prev.highlights || []).filter(
+                              (h) => h.id !== currentHl.id,
+                            ),
+                          }));
+                          onClose();
+                        }}
+                        className="rounded-xl bg-rose-500 px-3 py-1.5 text-xs font-semibold text-white hover:bg-rose-600"
+                      >
+                        ยืนยันลบไฮไลท์นี้
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteHighlight(false)}
+                        className="rounded-xl border border-pink-200 px-3 py-1.5 text-xs text-[#8D5F71] hover:bg-pink-50"
+                      >
+                        ยกเลิก
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDeleteHighlight(true)}
+                      className="inline-flex items-center gap-1 rounded-xl border border-rose-200 bg-rose-50/70 px-3 py-1.5 text-xs font-semibold text-rose-500 hover:bg-rose-100"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                      ลบไฮไลท์นี้
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          );
+        })()}
+
+        {target.kind === 'contactFoldersTitle' && (
+          <div className="space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-bold text-[#5C3A47]">แก้ไขข้อความหัวข้อเหนือบล็อค</h3>
+              <button
+                type="button"
+                onClick={handleCancel}
+                className="flex h-9 w-9 items-center justify-center rounded-full text-[#8D5F71] hover:bg-pink-50"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-semibold text-[#6D3B4E]">
+                คำหัวข้อเหนือบล็อคโฟลเดอร์
+              </label>
+              <input
+                type="text"
+                maxLength={60}
+                value={config.contactFoldersTitle ?? 'all'}
+                onChange={(e) =>
+                  void onSaveConfig((prev) => ({
+                    ...prev,
+                    contactFoldersTitle: e.target.value,
+                  }))
+                }
+                placeholder="all"
+                className="w-full rounded-2xl border border-pink-200 bg-[#FFF9FB] px-3.5 py-2.5 text-sm text-[#5C3A47] outline-none focus:border-[#E685AA]"
+              />
+            </div>
+          </div>
+        )}
+
+        {target.kind === 'contactFolder' && (() => {
+          const currentFolder = (config.contactFolders || []).find((f) => f.id === activeFolderId);
+          if (!currentFolder) return null;
+
+          const updateFolder = (patch: Partial<ContactFolder>) => {
+            void onSaveConfig((prev) => ({
+              ...prev,
+              contactFolders: (prev.contactFolders || []).map((f) =>
+                f.id === currentFolder.id ? { ...f, ...patch } : f,
+              ),
+            }));
+          };
+
+          const updatePhotoCaption = (photoId: string, caption: string) => {
+            updateFolder({
+              photos: currentFolder.photos.map((p) =>
+                p.id === photoId ? { ...p, caption } : p,
+              ),
+            });
+          };
+
+          const removePhoto = (photoId: string) => {
+            updateFolder({
+              photos: currentFolder.photos.filter((p) => p.id !== photoId),
+            });
+          };
+
+          const handleUploadFolderPhotos = async (files: FileList | null) => {
+            if (!files || files.length === 0) return;
+            setUploading(true);
+            setError('');
+            try {
+              const newPhotos: FolderPhoto[] = [];
+              for (const file of Array.from(files)) {
+                const { url } = await uploadAdminFile(file, adminPin);
+                newPhotos.push({
+                  id: `fp-${Date.now()}-${Math.random().toString(16).slice(2, 7)}`,
+                  url,
+                  caption: '',
+                });
+              }
+              void onSaveConfig((prev) => ({
+                ...prev,
+                contactFolders: (prev.contactFolders || []).map((f) => {
+                  if (f.id !== currentFolder.id) return f;
+                  const nextPhotos = [...f.photos, ...newPhotos];
+                  return {
+                    ...f,
+                    coverUrl: f.coverUrl || newPhotos[0]?.url || '',
+                    photos: nextPhotos,
+                  };
+                }),
+              }));
+            } catch (err) {
+              setError(err instanceof Error ? err.message : 'อัปโหลดภาพไม่สำเร็จ');
+            } finally {
+              setUploading(false);
+            }
+          };
+
+          return (
+            <div className="space-y-4">
+              <div className="flex items-center justify-between">
+                <h3 className="text-base font-bold text-[#5C3A47]">
+                  {target.folderId === 'new' ? 'เพิ่มโฟลเดอร์ใหม่' : 'แก้ไขโฟลเดอร์'}
+                </h3>
+                <button
+                  type="button"
+                  onClick={handleCancel}
+                  className="flex h-9 w-9 items-center justify-center rounded-full text-[#8D5F71] hover:bg-pink-50"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-semibold text-[#6D3B4E]">
+                  ชื่อโฟลเดอร์
+                </label>
+                <input
+                  type="text"
+                  maxLength={40}
+                  value={currentFolder.title}
+                  onChange={(e) => updateFolder({ title: e.target.value })}
+                  placeholder="เช่น ตัวอย่างสินค้า"
+                  className="w-full rounded-2xl border border-pink-200 bg-[#FFF9FB] px-3.5 py-2.5 text-sm text-[#5C3A47] outline-none focus:border-[#E685AA]"
+                />
+              </div>
+
+              {/* Cover image */}
+              <div className="rounded-2xl border border-pink-100 bg-[#FFF9FB] p-3">
+                <span className="mb-2 block text-xs font-semibold text-[#6D3B4E]">
+                  ปกโฟลเดอร์ (รูปภาพ / GIF)
+                </span>
+                <input
+                  ref={fileRef}
+                  type="file"
+                  accept="image/*,.gif"
+                  className="hidden"
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    if (file) {
+                      void handleUpload(file, (url) => (prev) => ({
+                        ...prev,
+                        contactFolders: (prev.contactFolders || []).map((f) =>
+                          f.id === currentFolder.id ? { ...f, coverUrl: url } : f,
+                        ),
+                      }));
+                    }
+                    e.target.value = '';
+                  }}
+                />
+                <div className="flex items-center gap-3">
+                  <div className="aspect-square h-16 w-16 shrink-0 overflow-hidden rounded-2xl border-2 border-pink-200 bg-white">
+                    {currentFolder.coverUrl ? (
+                      <img
+                        src={currentFolder.coverUrl}
+                        alt="ปกโฟลเดอร์"
+                        referrerPolicy="no-referrer"
+                        className="h-full w-full object-cover"
+                      />
+                    ) : (
+                      <div className="flex h-full w-full items-center justify-center text-xs text-[#BD839A]">
+                        ♡
+                      </div>
+                    )}
+                  </div>
+                  <div className="flex flex-1 flex-wrap gap-2">
+                    <button
+                      type="button"
+                      disabled={uploading}
+                      onClick={() => fileRef.current?.click()}
+                      className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-pink-200 bg-white px-3 text-xs font-semibold text-[#6D3B4E] hover:bg-pink-50"
+                    >
+                      <Upload className="h-3.5 w-3.5 text-[#DF749D]" />
+                      เปลี่ยนปกโฟลเดอร์
+                    </button>
+                    {currentFolder.coverUrl && (
+                      <button
+                        type="button"
+                        onClick={() => updateFolder({ coverUrl: '' })}
+                        className="inline-flex min-h-[40px] items-center rounded-xl border border-pink-200 bg-white px-2.5 text-xs text-rose-500 hover:bg-rose-50"
+                      >
+                        ลบปก
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              {/* Unlimited 1:1 photos + captions */}
+              <div className="rounded-2xl border border-pink-100 bg-[#FFF9FB] p-3">
+                <div className="mb-2.5 flex items-center justify-between">
+                  <span className="text-xs font-semibold text-[#6D3B4E] tabular-nums">
+                    รูปภาพ 1:1 ในโฟลเดอร์ ({currentFolder.photos.length} รูป)
+                  </span>
+                  <input
+                    ref={folderGalleryInputRef}
+                    type="file"
+                    accept="image/*,.gif"
+                    multiple
+                    className="hidden"
+                    onChange={(e) => {
+                      void handleUploadFolderPhotos(e.target.files);
+                      e.target.value = '';
+                    }}
+                  />
+                  <button
+                    type="button"
+                    disabled={uploading}
+                    onClick={() => folderGalleryInputRef.current?.click()}
+                    className="inline-flex min-h-[36px] items-center gap-1 rounded-xl border border-pink-200 bg-white px-3 text-xs font-semibold text-[#6D3B4E] hover:bg-pink-50"
+                  >
+                    <Plus className="h-3.5 w-3.5 text-[#DF749D]" />
+                    {uploading ? 'กำลังอัปโหลด...' : 'เพิ่มภาพ'}
+                  </button>
+                </div>
+
+                {currentFolder.photos.length === 0 ? (
+                  <button
+                    type="button"
+                    disabled={uploading}
+                    onClick={() => folderGalleryInputRef.current?.click()}
+                    className="flex w-full flex-col items-center justify-center gap-1 rounded-xl border border-dashed border-pink-200 bg-white py-6 text-xs text-[#9B6B7D] hover:bg-pink-50/50"
+                  >
+                    <ImagePlus className="h-5 w-5 text-[#DF749D]" />
+                    <span>แตะเพื่อเพิ่มภาพ 1:1 เข้าโฟลเดอร์ (ใส่ได้ไม่จำกัด)</span>
+                  </button>
+                ) : (
+                  <div className="grid grid-cols-2 gap-3">
+                    {currentFolder.photos.map((photo, idx) => (
+                      <div
+                        key={photo.id}
+                        className="flex flex-col rounded-2xl border border-pink-100 bg-white p-2 shadow-2xs"
+                      >
+                        <div className="relative aspect-square w-full overflow-hidden rounded-xl border border-pink-100 bg-[#FFF8FA]">
+                          <img
+                            src={photo.url}
+                            alt={photo.caption || `ภาพที่ ${idx + 1}`}
+                            referrerPolicy="no-referrer"
+                            className="h-full w-full object-cover"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => removePhoto(photo.id)}
+                            aria-label="ลบภาพนี้"
+                            className="absolute top-1.5 right-1.5 flex h-7 w-7 items-center justify-center rounded-full bg-white/95 text-rose-500 shadow-xs hover:bg-rose-50"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => updateFolder({ coverUrl: photo.url })}
+                            className="absolute inset-x-1.5 bottom-1.5 rounded-lg bg-white/92 py-1 text-[10px] font-semibold text-[#6D3B4E] shadow-xs hover:bg-pink-50"
+                          >
+                            ตั้งเป็นปก
+                          </button>
+                        </div>
+                        <textarea
+                          rows={2}
+                          value={photo.caption}
+                          onChange={(e) => updatePhotoCaption(photo.id, e.target.value)}
+                          placeholder="ข้อความใต้ภาพ..."
+                          className="mt-2 w-full resize-none rounded-xl border border-pink-100 bg-[#FFF9FB] px-2.5 py-1.5 text-xs text-[#5C3A47] outline-none focus:border-[#E685AA]"
+                        />
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* Delete folder */}
+              {target.folderId !== 'new' && (
+                <div className="flex justify-end">
+                  {confirmDeleteFolder ? (
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          await onSaveConfig((prev) => ({
+                            ...prev,
+                            contactFolders: (prev.contactFolders || []).filter(
+                              (f) => f.id !== currentFolder.id,
+                            ),
+                          }));
+                          onClose();
+                        }}
+                        className="rounded-xl bg-rose-500 px-3 py-1.5 text-xs font-semibold text-white hover:bg-rose-600"
+                      >
+                        ยืนยันลบโฟลเดอร์นี้
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteFolder(false)}
+                        className="rounded-xl border border-pink-200 px-3 py-1.5 text-xs text-[#8D5F71] hover:bg-pink-50"
+                      >
+                        ยกเลิก
+                      </button>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDeleteFolder(true)}
+                      className="inline-flex items-center gap-1 rounded-xl border border-rose-200 bg-rose-50/70 px-3 py-1.5 text-xs font-semibold text-rose-500 hover:bg-rose-100"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                      ลบโฟลเดอร์นี้
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          );
+        })()}
+
         {error && (
           <p className="mt-3 text-center text-xs font-medium text-rose-500" role="alert">
             {error}
           </p>
         )}
 
-        <button
-          type="button"
-          onClick={onClose}
-          className="mt-4 flex min-h-[44px] w-full items-center justify-center rounded-2xl border border-pink-200 bg-[#FFF8FA] text-sm font-semibold text-[#6D3B4E] hover:bg-[#FFEBF2]"
-        >
-          เสร็จสิ้น
-        </button>
+        <div className="mt-4 flex items-center gap-2.5">
+          <button
+            type="button"
+            disabled={saving || uploading}
+            onClick={handleCancel}
+            className="flex min-h-[44px] flex-1 items-center justify-center rounded-2xl border border-pink-200 bg-[#FFF8FA] text-sm font-semibold text-[#8D5F71] hover:bg-pink-50 disabled:opacity-60"
+          >
+            ยกเลิก
+          </button>
+          <button
+            type="button"
+            disabled={saving || uploading}
+            onClick={() => void handleExplicitSave()}
+            className="flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-2xl bg-[#EC8FB2] text-sm font-semibold text-white shadow-sm hover:bg-[#E27CA3] disabled:opacity-60"
+          >
+            <Save className="h-4 w-4" />
+            {saving ? 'กำลังบันทึก...' : 'บันทึก'}
+          </button>
+        </div>
       </div>
     </div>
   );

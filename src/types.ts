@@ -40,6 +40,26 @@ export interface FontSettings {
   fileName: string;
 }
 
+export interface HighlightItem {
+  id: string;
+  title: string;
+  coverUrl: string;
+  images: string[];
+}
+
+export interface FolderPhoto {
+  id: string;
+  url: string;
+  caption: string;
+}
+
+export interface ContactFolder {
+  id: string;
+  title: string;
+  coverUrl: string;
+  photos: FolderPhoto[];
+}
+
 export interface SiteConfig {
   pageBgColor: string;
   pageBgImageUrl: string;
@@ -53,14 +73,19 @@ export interface SiteConfig {
   contactTitle: string;
   contactNote: string;
   contactLinks: [ContactLink, ContactLink];
+  contactFoldersTitle: string;
+  contactFolders: ContactFolder[];
   creditBio: string;
   writeReviewLabel: string;
+  highlights: HighlightItem[];
   blockStyles: {
     block1: BlockStyle;
     block2: BlockStyle;
     block3: BlockStyle;
     contactMain: BlockStyle;
+    contactFolders: BlockStyle;
     creditSummary: BlockStyle;
+    creditHighlights: BlockStyle;
     creditButton: BlockStyle;
     creditList: BlockStyle;
   };

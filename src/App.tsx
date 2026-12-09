@@ -3,12 +3,15 @@ import {
   Check,
   Download,
   ExternalLink,
+  FolderOpen,
   Heart,
   Image as ImageIcon,
   LogOut,
   Music,
   Palette,
   Pencil,
+  Plus,
+  Save,
   Sparkles,
   Trash2,
   Type,
@@ -16,12 +19,14 @@ import {
 } from 'lucide-react';
 import { AdminEditorModals, type AdminEditorTarget } from './components/AdminEditorModals.tsx';
 import { FallingParticles } from './components/FallingParticles.tsx';
+import { FolderGalleryModal } from './components/FolderGalleryModal.tsx';
+import { HighlightViewerModal } from './components/HighlightViewerModal.tsx';
 import { LaceBlock } from './components/LaceBlock.tsx';
 import { MusicPlayer } from './components/MusicPlayer.tsx';
 import { PinModal } from './components/PinModal.tsx';
 import { ReviewModal } from './components/ReviewModal.tsx';
 import { DEFAULT_SITE_CONFIG } from './defaultConfig.ts';
-import type { ReviewItem, SiteConfig, SiteDataResponse } from './types.ts';
+import type { HighlightItem, ReviewItem, SiteConfig, SiteDataResponse } from './types.ts';
 import { formatCreditDate } from './utils/dateFormat.ts';
 
 function normalizeExternalUrl(raw: string): string {
@@ -43,6 +48,8 @@ export default function App() {
 
   const [reviewModalOpen, setReviewModalOpen] = useState(false);
   const [editorTarget, setEditorTarget] = useState<AdminEditorTarget | null>(null);
+  const [activeHighlight, setActiveHighlight] = useState<HighlightItem | null>(null);
+  const [activeFolderId, setActiveFolderId] = useState<string | null>(null);
   const [lightboxImage, setLightboxImage] = useState<string | null>(null);
   const [saveFeedback, setSaveFeedback] = useState('');
   const [linkNotice, setLinkNotice] = useState('');
@@ -249,7 +256,7 @@ export default function App() {
   }, [reviews]);
 
   const pageBackgroundStyle: React.CSSProperties = {
-    backgroundColor: config.pageBgColor || '#FFF5F8',
+    backgroundColor: config.pageBgColor || '#FFF7FA',
     ...(config.pageBgImageUrl
       ? {
           backgroundImage: `url(${config.pageBgImageUrl})`,
@@ -257,7 +264,10 @@ export default function App() {
           backgroundPosition: 'center',
           backgroundAttachment: 'fixed',
         }
-      : {}),
+      : {
+          backgroundImage:
+            'radial-gradient(circle at 50% 0%, rgba(255, 255, 255, 0.95) 0%, rgba(255, 229, 240, 0.52) 42%, rgba(255, 247, 250, 0.9) 100%)',
+        }),
   };
 
   return (
@@ -355,8 +365,13 @@ export default function App() {
           {/* Circular Profile + Draggable/Rotatable PNG Frame */}
           <div className="relative -mt-14 flex flex-col items-center px-5">
             <div className="relative flex h-28 w-28 items-center justify-center">
+              {/* Soft princess pearl halo behind avatar */}
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute -inset-2 rounded-full bg-white/80 blur-md"
+              />
               {/* Circular Profile */}
-              <div className="h-28 w-28 overflow-hidden rounded-full border-4 border-white bg-[#FFEAF2] shadow-md">
+              <div className="relative h-28 w-28 overflow-hidden rounded-full border-4 border-white bg-[#FFF2F7] shadow-[0_8px_24px_rgba(232,144,180,0.35)] ring-1 ring-pink-200/70">
                 {config.profileImageUrl ? (
                   <img
                     src={config.profileImageUrl}
@@ -427,6 +442,14 @@ export default function App() {
               <h1 className="text-balance text-xl font-bold tracking-tight sm:text-2xl">
                 {config.shopName}
               </h1>
+              <div
+                aria-hidden="true"
+                className="mx-auto mt-1.5 flex items-center justify-center gap-2 text-[11px] text-[#E69AB7]"
+              >
+                <span className="h-px w-8 bg-pink-200/80" />
+                <span>♡</span>
+                <span className="h-px w-8 bg-pink-200/80" />
+              </div>
               <p className="mx-auto mt-2 max-w-[44ch] whitespace-pre-line text-sm leading-relaxed opacity-85">
                 {config.bio1}
               </p>
@@ -434,8 +457,9 @@ export default function App() {
           </div>
         </LaceBlock>
 
-        {/* BLOCK 2: Secondary Bio */}
+        {/* BLOCK 2: Secondary Bio (Dashed Border Only, No Lace) */}
         <LaceBlock
+          variant="dashed"
           styleConfig={config.blockStyles.block2}
           isAdmin={isAdmin}
           onEditStyle={() =>
@@ -641,6 +665,116 @@ export default function App() {
                   })}
                 </div>
               </LaceBlock>
+
+              {/* Block 5 (Contact): Large Folders Collection Block with editable "all" heading above */}
+              <div className="pt-2">
+                <div className="mb-3 flex items-center justify-center gap-2.5 px-2">
+                  <span aria-hidden="true" className="h-px w-10 bg-pink-200/80" />
+                  <h2 className="text-center text-sm font-bold tracking-wider text-[#6D3B4E]">
+                    {config.contactFoldersTitle ?? 'all'}
+                  </h2>
+                  <span aria-hidden="true" className="h-px w-10 bg-pink-200/80" />
+                  {isAdmin && (
+                    <button
+                      type="button"
+                      onClick={() => setEditorTarget({ kind: 'contactFoldersTitle' })}
+                      aria-label="แก้ไขคำหัวข้อเหนือบล็อคโฟลเดอร์"
+                      title="แก้ไขคำหัวข้อ"
+                      className="flex h-7 w-7 items-center justify-center rounded-full border border-pink-200 bg-white text-[#7B445A] shadow-2xs hover:bg-pink-50"
+                    >
+                      <Pencil className="h-3 w-3 text-[#DF749D]" />
+                    </button>
+                  )}
+                </div>
+
+                <LaceBlock
+                  styleConfig={config.blockStyles.contactFolders}
+                  isAdmin={isAdmin}
+                  onEditStyle={() =>
+                    setEditorTarget({
+                      kind: 'blockStyle',
+                      key: 'contactFolders',
+                      title: 'สีและขอบบล็อคโฟลเดอร์',
+                    })
+                  }
+                  innerClassName="min-h-[260px] px-4 py-5 sm:px-5"
+                >
+                  {(config.contactFolders || []).length === 0 && !isAdmin ? (
+                    <div className="flex min-h-[210px] flex-col items-center justify-center gap-2 rounded-2xl border border-dashed border-pink-200/80 bg-[#FFF9FB] py-10 text-center text-xs opacity-75">
+                      <FolderOpen className="h-6 w-6 text-[#DF87A8]" />
+                      <span>ยังไม่มีโฟลเดอร์</span>
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-2 gap-3.5 pt-1">
+                      {(config.contactFolders || []).map((folder) => {
+                        const previewSrc = folder.coverUrl || folder.photos?.[0]?.url || '';
+                        return (
+                          <div key={folder.id} className="relative flex flex-col">
+                            <button
+                              type="button"
+                              onClick={() => setActiveFolderId(folder.id)}
+                              className="group flex w-full flex-col overflow-hidden rounded-2xl border border-pink-100 bg-white p-2 text-left shadow-2xs transition-all hover:border-pink-200 hover:shadow-sm active:scale-[0.99]"
+                            >
+                              <div className="relative aspect-square w-full overflow-hidden rounded-xl border border-pink-100/80 bg-[#FFF8FA]">
+                                {previewSrc ? (
+                                  <img
+                                    src={previewSrc}
+                                    alt={folder.title}
+                                    referrerPolicy="no-referrer"
+                                    className="h-full w-full object-cover transition-transform duration-200 group-hover:scale-[1.03]"
+                                  />
+                                ) : (
+                                  <div className="flex h-full w-full flex-col items-center justify-center gap-1 text-[#D78AA7]">
+                                    <FolderOpen className="h-7 w-7 opacity-80" />
+                                  </div>
+                                )}
+                              </div>
+                              <div className="mt-2 px-1 text-center">
+                                <div className="truncate text-xs font-bold text-[#5C3A47] sm:text-sm">
+                                  {folder.title || 'โฟลเดอร์'}
+                                </div>
+                                <div className="mt-0.5 text-[11px] text-[#9B6B7D] tabular-nums">
+                                  {folder.photos?.length || 0} รูป
+                                </div>
+                              </div>
+                            </button>
+
+                            {isAdmin && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setEditorTarget({ kind: 'contactFolder', folderId: folder.id });
+                                }}
+                                aria-label={`แก้ไขโฟลเดอร์ ${folder.title}`}
+                                title="แก้ไขโฟลเดอร์และรูปภาพ"
+                                className="absolute top-3.5 right-3.5 z-10 flex h-8 w-8 items-center justify-center rounded-full border border-pink-200 bg-white/95 text-[#7B445A] shadow-sm hover:bg-pink-50"
+                              >
+                                <Pencil className="h-3.5 w-3.5 text-[#DF749D]" />
+                              </button>
+                            )}
+                          </div>
+                        );
+                      })}
+
+                      {isAdmin && (
+                        <button
+                          type="button"
+                          onClick={() => setEditorTarget({ kind: 'contactFolder', folderId: 'new' })}
+                          className="flex flex-col items-center justify-center rounded-2xl border-2 border-dashed border-pink-200 bg-[#FFF9FB] p-3 text-[#DF749D] transition-colors hover:bg-pink-50/70"
+                        >
+                          <span className="flex aspect-square w-full flex-col items-center justify-center gap-1.5">
+                            <span className="flex h-11 w-11 items-center justify-center rounded-full border border-pink-200 bg-white shadow-2xs">
+                              <Plus className="h-5 w-5" />
+                            </span>
+                            <span className="text-xs font-bold text-[#7B445A]">เพิ่มโฟลเดอร์</span>
+                          </span>
+                        </button>
+                      )}
+                    </div>
+                  )}
+                </LaceBlock>
+              </div>
             </section>
 
             {/* PANE 2: หน้าเครดิต (Credit Page) */}
@@ -735,6 +869,102 @@ export default function App() {
                     </button>
                   )}
                 </div>
+              </LaceBlock>
+
+              {/* Block 5.5 (Credit): IG-Style Highlights */}
+              <LaceBlock
+                styleConfig={config.blockStyles.creditHighlights}
+                isAdmin={isAdmin}
+                onEditStyle={() =>
+                  setEditorTarget({
+                    kind: 'blockStyle',
+                    key: 'creditHighlights',
+                    title: 'สีและขอบบล็อคไฮไลท์',
+                  })
+                }
+                innerClassName="px-4 py-4"
+              >
+                <div className="mb-2.5 flex items-center justify-between px-1">
+                  <span className="text-xs font-bold tracking-wide opacity-80">ไฮไลท์</span>
+                  {isAdmin && (
+                    <span className="text-[11px] opacity-65">แตะรูปเพื่อดู หรือกดดินสอเพื่อแก้ไข</span>
+                  )}
+                </div>
+
+                {(config.highlights || []).length === 0 && !isAdmin ? (
+                  <div className="rounded-2xl border border-dashed border-pink-200/80 bg-[#FFF9FB] py-5 text-center text-xs opacity-70">
+                    ยังไม่มีไฮไลท์
+                  </div>
+                ) : (
+                  <div className="lace-scroll flex items-start gap-3.5 overflow-x-auto px-1 pt-1 pb-1">
+                    {isAdmin && (
+                      <button
+                        type="button"
+                        onClick={() => setEditorTarget({ kind: 'highlight', highlightId: 'new' })}
+                        className="group flex shrink-0 flex-col items-center gap-1.5"
+                      >
+                        <span className="flex h-16 w-16 items-center justify-center rounded-full border-2 border-dashed border-pink-300 bg-[#FFF8FA] text-[#DF749D] transition-colors group-hover:bg-pink-50">
+                          <Plus className="h-6 w-6" />
+                        </span>
+                        <span className="max-w-[72px] truncate text-[11px] font-semibold">
+                          เพิ่มไฮไลท์
+                        </span>
+                      </button>
+                    )}
+
+                    {(config.highlights || []).map((hl) => (
+                      <div key={hl.id} className="relative flex shrink-0 flex-col items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => setActiveHighlight(hl)}
+                          className="group flex flex-col items-center gap-1.5 focus:outline-none"
+                        >
+                          <span className="flex h-16 w-16 items-center justify-center rounded-full bg-gradient-to-tr from-[#F5A8C7] via-[#FFE6F0] to-[#F296BC] p-[2.5px] shadow-xs transition-transform group-hover:scale-[1.03] group-active:scale-95">
+                            <span className="flex h-full w-full items-center justify-center overflow-hidden rounded-full bg-white p-[2px]">
+                              {hl.coverUrl ? (
+                                <img
+                                  src={hl.coverUrl}
+                                  alt={hl.title}
+                                  referrerPolicy="no-referrer"
+                                  className="h-full w-full rounded-full object-cover"
+                                />
+                              ) : hl.images[0] ? (
+                                <img
+                                  src={hl.images[0]}
+                                  alt={hl.title}
+                                  referrerPolicy="no-referrer"
+                                  className="h-full w-full rounded-full object-cover"
+                                />
+                              ) : (
+                                <span className="flex h-full w-full items-center justify-center rounded-full bg-[#FFF2F7] text-sm text-[#D682A2]">
+                                  ♡
+                                </span>
+                              )}
+                            </span>
+                          </span>
+                          <span className="max-w-[72px] truncate text-center text-[11px] font-semibold">
+                            {hl.title || 'ไฮไลท์'}
+                          </span>
+                        </button>
+
+                        {isAdmin && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setEditorTarget({ kind: 'highlight', highlightId: hl.id });
+                            }}
+                            aria-label={`แก้ไขไฮไลท์ ${hl.title}`}
+                            title="แก้ไขไฮไลท์"
+                            className="absolute -top-1 -right-1 z-10 flex h-7 w-7 items-center justify-center rounded-full border border-pink-200 bg-white text-[#7B445A] shadow-sm hover:bg-pink-50"
+                          >
+                            <Pencil className="h-3 w-3 text-[#DF749D]" />
+                          </button>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                )}
               </LaceBlock>
 
               {/* Block 6 (Credit): Scrollable All Credits — Cannot Be Deleted */}
@@ -893,11 +1123,19 @@ export default function App() {
                 </button>
                 <button
                   type="button"
+                  onClick={() => void handleSaveConfig((prev) => ({ ...prev }))}
+                  className="inline-flex min-h-[44px] items-center gap-1.5 rounded-2xl border border-pink-300 bg-[#EC8FB2] px-4 text-xs font-semibold text-white shadow-2xs hover:bg-[#E27CA3]"
+                >
+                  <Save className="h-4 w-4" />
+                  บันทึกการแก้ไข
+                </button>
+                <button
+                  type="button"
                   disabled={exportingZip}
                   onClick={() => void handleExportZip()}
-                  className="inline-flex min-h-[44px] items-center gap-1.5 rounded-2xl border border-pink-300 bg-[#EC8FB2] px-3.5 text-xs font-semibold text-white shadow-2xs hover:bg-[#E27CA3] disabled:opacity-60"
+                  className="inline-flex min-h-[44px] items-center gap-1.5 rounded-2xl border border-pink-200 bg-[#FFF8FA] px-3.5 text-xs font-semibold text-[#6D3B4E] hover:bg-[#FFEBF2] disabled:opacity-60"
                 >
-                  <Download className="h-4 w-4" />
+                  <Download className="h-4 w-4 text-[#DF749D]" />
                   {exportingZip ? 'กำลังสร้างไฟล์ .zip...' : 'โหลดเว็บ (.zip)'}
                 </button>
               </div>
@@ -947,6 +1185,18 @@ export default function App() {
         adminPin={adminPin || ''}
         onClose={() => setEditorTarget(null)}
         onSaveConfig={handleSaveConfig}
+      />
+
+      <HighlightViewerModal
+        highlight={activeHighlight}
+        onClose={() => setActiveHighlight(null)}
+      />
+
+      <FolderGalleryModal
+        folder={(config.contactFolders || []).find((f) => f.id === activeFolderId) || null}
+        isAdmin={isAdmin}
+        onClose={() => setActiveFolderId(null)}
+        onEditFolder={(folderId) => setEditorTarget({ kind: 'contactFolder', folderId })}
       />
 
       {/* Lightbox for review photos */}

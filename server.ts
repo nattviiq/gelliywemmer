@@ -75,12 +75,24 @@ function mergeConfig(base: SiteConfig, override?: Partial<SiteConfig>): SiteConf
         },
       },
     ],
+    contactFolders: Array.isArray(override.contactFolders)
+      ? override.contactFolders
+      : base.contactFolders,
+    highlights: Array.isArray(override.highlights) ? override.highlights : base.highlights,
     blockStyles: {
       block1: { ...base.blockStyles.block1, ...(override.blockStyles?.block1 ?? {}) },
       block2: { ...base.blockStyles.block2, ...(override.blockStyles?.block2 ?? {}) },
       block3: { ...base.blockStyles.block3, ...(override.blockStyles?.block3 ?? {}) },
       contactMain: { ...base.blockStyles.contactMain, ...(override.blockStyles?.contactMain ?? {}) },
+      contactFolders: {
+        ...base.blockStyles.contactFolders,
+        ...(override.blockStyles?.contactFolders ?? {}),
+      },
       creditSummary: { ...base.blockStyles.creditSummary, ...(override.blockStyles?.creditSummary ?? {}) },
+      creditHighlights: {
+        ...base.blockStyles.creditHighlights,
+        ...(override.blockStyles?.creditHighlights ?? {}),
+      },
       creditButton: { ...base.blockStyles.creditButton, ...(override.blockStyles?.creditButton ?? {}) },
       creditList: { ...base.blockStyles.creditList, ...(override.blockStyles?.creditList ?? {}) },
     },
@@ -155,7 +167,7 @@ async function startServer(): Promise<void> {
     res.status(401).json({ ok: false, error: 'PIN ไม่ถูกต้อง' });
   });
 
-  app.put('/api/site', express.json({ limit: '2mb' }), (req, res) => {
+  app.put('/api/site', express.json({ limit: '10mb' }), (req, res) => {
     const pin = req.header('x-admin-pin');
     if (pin !== ADMIN_PIN) {
       res.status(401).json({ error: 'Unauthorized' });
