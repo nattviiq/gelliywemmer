@@ -1,0 +1,6 @@
+{
+  "name": "Pink Lace Contact & Credit",
+  "description": "Soft pastel pink and white shop contact hub and customer credit review board with lace trim, music player, particle effects, and PIN-protected inline customization.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

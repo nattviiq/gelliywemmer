@@ -1,0 +1,39 @@
+@import "tailwindcss";
+
+@layer base {
+  html,
+  body {
+    font-family: var(--custom-font-family, 'Quicksand', 'IBM Plex Sans Thai', sans-serif);
+    color: #5c3a47;
+    background-color: #fff5f8;
+    -webkit-font-smoothing: antialiased;
+  }
+}
+
+.lace-scroll::-webkit-scrollbar {
+  width: 6px;
+}
+
+.lace-scroll::-webkit-scrollbar-track {
+  background: rgba(250, 212, 228, 0.25);
+  border-radius: 9999px;
+}
+
+.lace-scroll::-webkit-scrollbar-thumb {
+  background: rgba(232, 138, 174, 0.55);
+  border-radius: 9999px;
+}
+
+.lace-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(232, 138, 174, 0.8);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

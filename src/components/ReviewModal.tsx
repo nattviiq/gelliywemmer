@@ -1,0 +1,279 @@
+import React, { useEffect, useRef, useState } from 'react';
+import { Heart, ImagePlus, X } from 'lucide-react';
+import type { ReviewItem } from '../types.ts';
+import { formatCreditDate } from '../utils/dateFormat.ts';
+
+interface ReviewModalProps {
+  open: boolean;
+  onClose: () => void;
+  onSubmitted: (reviews: ReviewItem[] | ((prev: ReviewItem[]) => ReviewItem[])) => void;
+}
+
+function fileToDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') resolve(reader.result);
+      else reject(new Error('อ่านไฟล์ไม่สำเร็จ'));
+    };
+    reader.onerror = () => reject(new Error('อ่านไฟล์ไม่สำเร็จ'));
+    reader.readAsDataURL(file);
+  });
+}
+
+export function ReviewModal({ open, onClose, onSubmitted }: ReviewModalProps) {
+  const [hearts, setHearts] = useState(5);
+  const [name, setName] = useState('');
+  const [review, setReview] = useState('');
+  const [photoUrl, setPhotoUrl] = useState('');
+  const [uploadingPhoto, setUploadingPhoto] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState('');
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (open) {
+      setHearts(5);
+      setName('');
+      setReview('');
+      setPhotoUrl('');
+      setError('');
+      setSubmitting(false);
+      setUploadingPhoto(false);
+    }
+  }, [open]);
+
+  if (!open) return null;
+
+  const handlePhotoChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setError('');
+    setUploadingPhoto(true);
+    try {
+      const res = await fetch('/api/upload-review-photo', {
+        method: 'POST',
+        headers: {
+          'Content-Type': file.type || 'application/octet-stream',
+          'x-file-name': encodeURIComponent(file.name),
+        },
+        body: file,
+      });
+      if (res.ok && (res.headers.get('content-type') || '').includes('application/json')) {
+        const data = (await res.json()) as { url?: string };
+        if (data.url) {
+          setPhotoUrl(data.url);
+          return;
+        }
+      }
+      const dataUrl = await fileToDataUrl(file);
+      setPhotoUrl(dataUrl);
+    } catch {
+      try {
+        const dataUrl = await fileToDataUrl(file);
+        setPhotoUrl(dataUrl);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : 'อัปโหลดรูปไม่สำเร็จ');
+      }
+    } finally {
+      setUploadingPhoto(false);
+      e.target.value = '';
+    }
+  };
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!name.trim() || !review.trim()) {
+      setError('กรุณากรอก name และ review ให้ครบ');
+      return;
+    }
+
+    setSubmitting(true);
+    setError('');
+    try {
+      const res = await fetch('/api/reviews', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          hearts,
+          name: name.trim(),
+          review: review.trim(),
+          ...(photoUrl ? { photoUrl } : {}),
+        }),
+      });
+      if (res.ok && (res.headers.get('content-type') || '').includes('application/json')) {
+        const data = (await res.json()) as { reviews?: ReviewItem[] };
+        if (data.reviews) {
+          onSubmitted(data.reviews);
+          onClose();
+          return;
+        }
+      }
+    } catch {
+      // Static fallback below
+    } finally {
+      setSubmitting(false);
+    }
+
+    const now = new Date();
+    const localItem: ReviewItem = {
+      id: `${Date.now()}-${Math.random().toString(16).slice(2)}`,
+      name: name.trim(),
+      hearts,
+      review: review.trim(),
+      ...(photoUrl ? { photoUrl } : {}),
+      createdAt: now.toISOString(),
+      dateLabel: formatCreditDate(now),
+    };
+    onSubmitted((prev) => {
+      const next = [localItem, ...prev];
+      try {
+        localStorage.setItem('pink_lace_static_reviews', JSON.stringify(next));
+      } catch {
+        // Ignore quota error
+      }
+      return next;
+    });
+    onClose();
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-rose-950/25 p-4 backdrop-blur-sm"
+      role="dialog"
+      aria-modal="true"
+      aria-label="credit"
+      onClick={onClose}
+    >
+      <div
+        className="w-full max-w-md rounded-[28px] border border-pink-200 bg-white p-6 shadow-xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="relative mb-4 flex items-center justify-center">
+          <h2 className="text-lg font-bold tracking-wide text-[#5C3A47]">credit ♡</h2>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="ปิดหน้าต่าง"
+            className="absolute right-0 flex h-10 w-10 items-center justify-center rounded-full text-[#9B6B7D] hover:bg-pink-50"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <form onSubmit={handleSubmit} className="space-y-4">
+          {/* Hearts initialized & locked at 5 by default, adjustable down */}
+          <div className="flex flex-col items-center gap-1.5 rounded-2xl border border-pink-100 bg-[#FFF8FA] py-3">
+            <div className="flex items-center gap-2">
+              {[1, 2, 3, 4, 5].map((value) => {
+                const active = value <= hearts;
+                return (
+                  <button
+                    key={value}
+                    type="button"
+                    onClick={() => setHearts(value)}
+                    aria-label={`ให้ ${value} หัวใจ`}
+                    className="flex h-11 w-11 items-center justify-center rounded-full transition-transform hover:scale-110 active:scale-95"
+                  >
+                    <Heart
+                      className={`h-6 w-6 transition-colors ${
+                        active
+                          ? 'fill-[#F08CAE] text-[#E6739B]'
+                          : 'fill-transparent text-[#E9C4D2]'
+                      }`}
+                    />
+                  </button>
+                );
+              })}
+            </div>
+            <span className="text-xs font-medium text-[#9B6B7D] tabular-nums">
+              {hearts} / 5
+            </span>
+          </div>
+
+          <div>
+            <label htmlFor="credit-name" className="mb-1.5 block text-sm font-semibold text-[#6D3B4E]">
+              name
+            </label>
+            <input
+              id="credit-name"
+              type="text"
+              maxLength={80}
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="กรอกชื่อของคุณ..."
+              className="w-full rounded-2xl border border-pink-200 bg-[#FFF9FB] px-4 py-3 text-sm text-[#5C3A47] placeholder-[#C79BAE] outline-none transition-colors focus:border-[#E685AA] focus:bg-white"
+            />
+          </div>
+
+          <div>
+            <label htmlFor="credit-review" className="mb-1.5 block text-sm font-semibold text-[#6D3B4E]">
+              review
+            </label>
+            <textarea
+              id="credit-review"
+              rows={4}
+              maxLength={1000}
+              value={review}
+              onChange={(e) => setReview(e.target.value)}
+              placeholder="เขียนความประทับใจหรือรีวิว..."
+              className="w-full resize-none rounded-2xl border border-pink-200 bg-[#FFF9FB] px-4 py-3 text-sm text-[#5C3A47] placeholder-[#C79BAE] outline-none transition-colors focus:border-[#E685AA] focus:bg-white"
+            />
+          </div>
+
+          {photoUrl && (
+            <div className="relative overflow-hidden rounded-2xl border border-pink-200 bg-[#FFF8FA] p-2">
+              <img
+                src={photoUrl}
+                alt="ภาพประกอบรีวิว"
+                referrerPolicy="no-referrer"
+                className="mx-auto max-h-40 rounded-xl object-contain"
+              />
+              <button
+                type="button"
+                onClick={() => setPhotoUrl('')}
+                aria-label="ลบรูปที่แนบ"
+                className="absolute top-3 right-3 flex h-8 w-8 items-center justify-center rounded-full bg-white/90 text-[#8D5F71] shadow-sm hover:bg-pink-50"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+          )}
+
+          {error && (
+            <p className="text-center text-xs font-medium text-rose-500" role="alert">
+              {error}
+            </p>
+          )}
+
+          <div className="flex flex-col gap-2.5 pt-1">
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="image/*"
+              onChange={handlePhotoChange}
+              className="hidden"
+            />
+            <button
+              type="button"
+              disabled={uploadingPhoto}
+              onClick={() => fileInputRef.current?.click()}
+              className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-2xl border border-dashed border-pink-300 bg-[#FFF7FA] px-4 py-2.5 text-sm font-semibold text-[#7B445A] transition-colors hover:bg-[#FFEBF2]"
+            >
+              <ImagePlus className="h-4 w-4 text-[#DF749D]" />
+              <span>{uploadingPhoto ? 'กำลังอัปโหลดรูป...' : 'add photo ♡'}</span>
+            </button>
+
+            <button
+              type="submit"
+              disabled={submitting || uploadingPhoto}
+              className="flex min-h-[46px] w-full items-center justify-center rounded-2xl bg-[#EC8FB2] px-5 py-3 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-[#E27CA3] disabled:opacity-60"
+            >
+              {submitting ? 'กำลังส่ง...' : 'ส่งเครดิต ♡'}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+}
