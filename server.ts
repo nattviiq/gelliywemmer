@@ -104,7 +104,9 @@ function mergeConfig(base: SiteConfig, override?: Partial<SiteConfig>): SiteConf
 
 function writeStore(store: StoreShape): void {
   ensureStorage();
-  fs.writeFileSync(STORE_PATH, JSON.stringify(store, null, 2), 'utf8');
+  const tmpPath = `${STORE_PATH}.${process.pid}.${Date.now()}.tmp`;
+  fs.writeFileSync(tmpPath, JSON.stringify(store, null, 2), 'utf8');
+  fs.renameSync(tmpPath, STORE_PATH);
 }
 
 function sanitizeExtension(filename: string, contentType: string): string {
@@ -154,6 +156,9 @@ async function startServer(): Promise<void> {
   app.use('/uploads', express.static(UPLOADS_DIR, { maxAge: '7d' }));
 
   app.get('/api/site', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+    res.setHeader('Pragma', 'no-cache');
+    res.setHeader('Expires', '0');
     const store = readStore();
     res.json(store);
   });
@@ -167,7 +172,7 @@ async function startServer(): Promise<void> {
     res.status(401).json({ ok: false, error: 'PIN ไม่ถูกต้อง' });
   });
 
-  app.put('/api/site', express.json({ limit: '10mb' }), (req, res) => {
+  app.put('/api/site', express.json({ limit: '30mb' }), (req, res) => {
     const pin = req.header('x-admin-pin');
     if (pin !== ADMIN_PIN) {
       res.status(401).json({ error: 'Unauthorized' });

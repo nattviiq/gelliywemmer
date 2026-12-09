@@ -1,0 +1,138 @@
+{
+  "config": {
+    "pageBgColor": "#FFF7FA",
+    "pageBgImageUrl": "",
+    "shopName": "ชื่อร้านของคุณ",
+    "bio1": "พื้นที่แนะนำร้านและข้อความต้อนรับน่ารักๆ สามารถแก้ไขได้ในระบบหลังบ้าน",
+    "bio2": "เปิดให้บริการทุกวัน · จัดส่งไว · ใส่ใจทุกรายละเอียด",
+    "profileImageUrl": "",
+    "coverImageUrl": "",
+    "frameImageUrl": "",
+    "frameTransform": {
+      "x": 0,
+      "y": 0,
+      "scale": 1,
+      "rotation": 0
+    },
+    "contactTitle": "♡ contact",
+    "contactNote": "",
+    "contactLinks": [
+      {
+        "id": "contact-1",
+        "label": "ช่องทางติดต่อ 1",
+        "sublabel": "แตะเพื่อเปิดลิงก์",
+        "url": "",
+        "style": {
+          "bgColor": "#FFFFFF",
+          "textColor": "#5C3A47",
+          "laceColor": "#F6C6D9",
+          "borderRadius": 20
+        }
+      },
+      {
+        "id": "contact-2",
+        "label": "ช่องทางติดต่อ 2",
+        "sublabel": "แตะเพื่อเปิดลิงก์",
+        "url": "",
+        "style": {
+          "bgColor": "#FFF5F9",
+          "textColor": "#5C3A47",
+          "laceColor": "#F6C6D9",
+          "borderRadius": 20
+        }
+      }
+    ],
+    "contactFoldersTitle": "all",
+    "contactFolders": [
+      {
+        "id": "fld-1796835187518-9a089",
+        "title": "โฟลเดอร์ใหม่",
+        "coverUrl": "/uploads/1796835176182-58286a9c92dd.jpg",
+        "photos": [
+          {
+            "id": "fp-1796835197319-62f84",
+            "url": "/uploads/1796835180195-0ff13cb48971.jpg",
+            "caption": ""
+          }
+        ]
+      }
+    ],
+    "creditBio": "ขอบคุณทุกความไว้วางใจและทุกคำรีวิวจากลูกค้าที่น่ารักเสมอมาค่ะ",
+    "writeReviewLabel": "เขียนรีวิว",
+    "highlights": [],
+    "blockStyles": {
+      "block1": {
+        "bgColor": "#FFFFFF",
+        "textColor": "#5C3A47",
+        "laceColor": "#F5C4D7",
+        "borderRadius": 28
+      },
+      "block2": {
+        "bgColor": "#FFF7FA",
+        "textColor": "#5C3A47",
+        "laceColor": "#F2AFC8",
+        "borderRadius": 22
+      },
+      "block3": {
+        "bgColor": "#FFF5F9",
+        "textColor": "#5C3A47",
+        "laceColor": "#F5C4D7",
+        "borderRadius": 26
+      },
+      "contactMain": {
+        "bgColor": "#FFFFFF",
+        "textColor": "#5C3A47",
+        "laceColor": "#F5C4D7",
+        "borderRadius": 26
+      },
+      "contactFolders": {
+        "bgColor": "#FFFFFF",
+        "textColor": "#5C3A47",
+        "laceColor": "#F5C4D7",
+        "borderRadius": 26
+      },
+      "creditSummary": {
+        "bgColor": "#FFFFFF",
+        "textColor": "#5C3A47",
+        "laceColor": "#F5C4D7",
+        "borderRadius": 26
+      },
+      "creditHighlights": {
+        "bgColor": "#FFFFFF",
+        "textColor": "#5C3A47",
+        "laceColor": "#F5C4D7",
+        "borderRadius": 26
+      },
+      "creditButton": {
+        "bgColor": "#FFF3F8",
+        "textColor": "#5C3A47",
+        "laceColor": "#F5C4D7",
+        "borderRadius": 24
+      },
+      "creditList": {
+        "bgColor": "#FFFFFF",
+        "textColor": "#5C3A47",
+        "laceColor": "#F5C4D7",
+        "borderRadius": 26
+      }
+    },
+    "music": {
+      "url": "",
+      "fileName": "",
+      "enabled": true,
+      "volume": 0.65
+    },
+    "particles": {
+      "enabled": true,
+      "opacity": 0.72,
+      "imageUrl": "",
+      "density": 18
+    },
+    "font": {
+      "family": "",
+      "sourceUrl": "",
+      "fileName": ""
+    }
+  },
+  "reviews": []
+}

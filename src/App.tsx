@@ -55,7 +55,22 @@ export default function App() {
   const [linkNotice, setLinkNotice] = useState('');
   const [confirmDeleteReviewId, setConfirmDeleteReviewId] = useState<string | null>(null);
   const [exportingZip, setExportingZip] = useState(false);
+  const [savingDock, setSavingDock] = useState(false);
   const configRef = React.useRef<SiteConfig>(DEFAULT_SITE_CONFIG);
+  const saveDirtyRef = React.useRef(false);
+  const saveRunningPromiseRef = React.useRef<Promise<boolean> | null>(null);
+  const feedbackTimerRef = React.useRef<number | null>(null);
+
+  const showFeedback = useCallback((message: string) => {
+    setSaveFeedback(message);
+    if (feedbackTimerRef.current !== null) {
+      window.clearTimeout(feedbackTimerRef.current);
+    }
+    feedbackTimerRef.current = window.setTimeout(() => {
+      setSaveFeedback('');
+      feedbackTimerRef.current = null;
+    }, 2200);
+  }, []);
 
   useEffect(() => {
     configRef.current = config;
@@ -83,8 +98,14 @@ export default function App() {
     }
 
     let active = true;
-    fetch('/api/site')
-      .then((res) => res.json())
+    fetch('/api/site', { cache: 'no-store' })
+      .then(async (res) => {
+        const ct = res.headers.get('content-type') || '';
+        if (!res.ok || !ct.includes('application/json')) {
+          throw new Error('Non-JSON response');
+        }
+        return (await res.json()) as SiteDataResponse;
+      })
       .then((data: SiteDataResponse) => {
         if (!active) return;
         if (data?.config) {
@@ -94,7 +115,21 @@ export default function App() {
         if (Array.isArray(data?.reviews)) setReviews(data.reviews);
       })
       .catch(() => {
-        // Fallback to default config if offline
+        if (!active) return;
+        try {
+          const localCfg = localStorage.getItem('pink_lace_static_config');
+          const localRev = localStorage.getItem('pink_lace_static_reviews');
+          if (localCfg) {
+            const parsed = JSON.parse(localCfg) as SiteConfig;
+            configRef.current = parsed;
+            setConfig(parsed);
+          }
+          if (localRev) {
+            setReviews(JSON.parse(localRev) as ReviewItem[]);
+          }
+        } catch {
+          // Fallback to default config if offline
+        }
       })
       .finally(() => {
         if (active) setLoading(false);
@@ -147,9 +182,73 @@ export default function App() {
     }
   }, [config.font]);
 
+  const flushConfigToServer = useCallback(
+    async (pin: string): Promise<boolean> => {
+      if (saveRunningPromiseRef.current) {
+        saveDirtyRef.current = true;
+        return saveRunningPromiseRef.current;
+      }
+
+      const runLoop = async (): Promise<boolean> => {
+        try {
+          let lastOk = true;
+          do {
+            saveDirtyRef.current = false;
+            const payload = configRef.current;
+            try {
+              const res = await fetch('/api/site', {
+                method: 'PUT',
+                cache: 'no-store',
+                headers: {
+                  'Content-Type': 'application/json',
+                  'x-admin-pin': pin,
+                },
+                body: JSON.stringify(payload),
+              });
+              const ct = res.headers.get('content-type') || '';
+              if (res.ok && ct.includes('application/json')) {
+                lastOk = true;
+                showFeedback('บันทึกแล้ว');
+              } else if (res.status === 401 || res.status === 413 || res.status >= 500) {
+                lastOk = false;
+                showFeedback('บันทึกไม่สำเร็จ');
+              } else {
+                try {
+                  localStorage.setItem('pink_lace_static_config', JSON.stringify(payload));
+                  lastOk = true;
+                  showFeedback('บันทึกในเครื่องแล้ว');
+                } catch {
+                  lastOk = false;
+                  showFeedback('บันทึกไม่สำเร็จ');
+                }
+              }
+            } catch {
+              try {
+                localStorage.setItem('pink_lace_static_config', JSON.stringify(payload));
+                lastOk = true;
+                showFeedback('บันทึกในเครื่องแล้ว');
+              } catch {
+                lastOk = false;
+                showFeedback('บันทึกไม่สำเร็จ');
+              }
+            }
+          } while (saveDirtyRef.current);
+          return lastOk;
+        } finally {
+          saveRunningPromiseRef.current = null;
+        }
+      };
+
+      const promise = runLoop();
+      saveRunningPromiseRef.current = promise;
+      return promise;
+    },
+    [showFeedback],
+  );
+
   const handleSaveConfig = useCallback(
-    async (updater: (prev: SiteConfig) => SiteConfig) => {
-      if (!adminPin) return;
+    async (updater: (prev: SiteConfig) => SiteConfig): Promise<boolean> => {
+      if (!adminPin) return false;
       const next = updater(configRef.current);
       configRef.current = next;
       setConfig(next);
@@ -160,25 +259,9 @@ export default function App() {
       } catch {
         // Ignore quota error
       }
-      try {
-        const res = await fetch('/api/site', {
-          method: 'PUT',
-          headers: {
-            'Content-Type': 'application/json',
-            'x-admin-pin': adminPin,
-          },
-          body: JSON.stringify(next),
-        });
-        if (res.ok) {
-          setSaveFeedback('บันทึกแล้ว');
-          window.setTimeout(() => setSaveFeedback(''), 1800);
-        }
-      } catch {
-        setSaveFeedback('บันทึกในเครื่องแล้ว');
-        window.setTimeout(() => setSaveFeedback(''), 1800);
-      }
+      return flushConfigToServer(adminPin);
     },
-    [adminPin],
+    [adminPin, flushConfigToServer],
   );
 
   const handleDeleteReview = useCallback(
@@ -1123,11 +1206,19 @@ export default function App() {
                 </button>
                 <button
                   type="button"
-                  onClick={() => void handleSaveConfig((prev) => ({ ...prev }))}
-                  className="inline-flex min-h-[44px] items-center gap-1.5 rounded-2xl border border-pink-300 bg-[#EC8FB2] px-4 text-xs font-semibold text-white shadow-2xs hover:bg-[#E27CA3]"
+                  disabled={savingDock}
+                  onClick={async () => {
+                    setSavingDock(true);
+                    try {
+                      await handleSaveConfig((prev) => ({ ...prev }));
+                    } finally {
+                      setSavingDock(false);
+                    }
+                  }}
+                  className="inline-flex min-h-[44px] items-center gap-1.5 rounded-2xl border border-pink-300 bg-[#EC8FB2] px-4 text-xs font-semibold text-white shadow-2xs hover:bg-[#E27CA3] disabled:opacity-60"
                 >
                   <Save className="h-4 w-4" />
-                  บันทึกการแก้ไข
+                  {savingDock ? 'กำลังบันทึก...' : 'บันทึกการแก้ไข'}
                 </button>
                 <button
                   type="button"

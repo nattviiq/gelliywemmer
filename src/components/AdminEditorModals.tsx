@@ -51,7 +51,7 @@ interface AdminEditorModalsProps {
   config: SiteConfig;
   adminPin: string;
   onClose: () => void;
-  onSaveConfig: (updater: (prev: SiteConfig) => SiteConfig) => Promise<void>;
+  onSaveConfig: (updater: (prev: SiteConfig) => SiteConfig) => Promise<boolean>;
 }
 
 function readFileAsDataUrl(file: File): Promise<string> {
@@ -190,19 +190,45 @@ export function AdminEditorModals({
 
   if (!target) return null;
 
-  const handleCancel = () => {
+  const handleCancel = async () => {
+    if (saving || uploading) return;
     if (snapshotRef.current) {
       const original = snapshotRef.current;
-      void onSaveConfig(() => original);
+      await onSaveConfig(() => original);
     }
     onClose();
   };
 
   const handleExplicitSave = async () => {
+    if (saving || uploading) return;
     setSaving(true);
+    setError('');
     try {
-      await onSaveConfig((prev) => ({ ...prev }));
-      onClose();
+      const ok = await onSaveConfig((prev) => {
+        if (target.kind === 'font') {
+          const trimmedFamily = googleFontFamily.trim();
+          const trimmedUrl = googleFontUrl.trim();
+          if (
+            (trimmedFamily || trimmedUrl) &&
+            (trimmedFamily !== prev.font.family || trimmedUrl !== prev.font.sourceUrl)
+          ) {
+            return {
+              ...prev,
+              font: {
+                family: trimmedFamily || prev.font.family || 'Google Font',
+                sourceUrl: trimmedUrl,
+                fileName: trimmedFamily || prev.font.fileName || 'Google Font',
+              },
+            };
+          }
+        }
+        return { ...prev };
+      });
+      if (ok) {
+        onClose();
+      } else {
+        setError('บันทึกไม่สำเร็จ กรุณาลองกดบันทึกอีกครั้ง');
+      }
     } finally {
       setSaving(false);
     }
@@ -304,7 +330,6 @@ export function AdminEditorModals({
       className="fixed inset-0 z-50 flex items-center justify-center bg-rose-950/25 p-4 backdrop-blur-sm"
       role="dialog"
       aria-modal="true"
-      onClick={onClose}
     >
       <div
         className="lace-scroll max-h-[88vh] w-full max-w-md overflow-y-auto rounded-[28px] border border-pink-200 bg-white p-5 shadow-xl"
@@ -1288,7 +1313,7 @@ export function AdminEditorModals({
                 const { url } = await uploadAdminFile(file, adminPin);
                 uploadedUrls.push(url);
               }
-              void onSaveConfig((prev) => ({
+              const ok = await onSaveConfig((prev) => ({
                 ...prev,
                 highlights: (prev.highlights || []).map((h) => {
                   if (h.id !== currentHl.id) return h;
@@ -1300,6 +1325,9 @@ export function AdminEditorModals({
                   };
                 }),
               }));
+              if (!ok) {
+                setError('อัปโหลดภาพแล้ว แต่บันทึกข้อมูลไม่สำเร็จ กรุณากดบันทึกอีกครั้ง');
+              }
             } catch (err) {
               setError(err instanceof Error ? err.message : 'อัปโหลดภาพไม่สำเร็จ');
             } finally {
@@ -1591,7 +1619,7 @@ export function AdminEditorModals({
                   caption: '',
                 });
               }
-              void onSaveConfig((prev) => ({
+              const ok = await onSaveConfig((prev) => ({
                 ...prev,
                 contactFolders: (prev.contactFolders || []).map((f) => {
                   if (f.id !== currentFolder.id) return f;
@@ -1603,6 +1631,9 @@ export function AdminEditorModals({
                   };
                 }),
               }));
+              if (!ok) {
+                setError('อัปโหลดภาพแล้ว แต่บันทึกข้อมูลไม่สำเร็จ กรุณากดบันทึกอีกครั้ง');
+              }
             } catch (err) {
               setError(err instanceof Error ? err.message : 'อัปโหลดภาพไม่สำเร็จ');
             } finally {
