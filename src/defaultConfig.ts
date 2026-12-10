@@ -121,4 +121,5 @@ export const DEFAULT_SITE_CONFIG: SiteConfig = {
     sourceUrl: '',
     fileName: '',
   },
+  savedColors: [],
 };

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Volume2, VolumeX } from 'lucide-react';
+import { useResolvedMediaUrl } from '../services/cloudMedia.ts';
 import type { MusicSettings } from '../types.ts';
 
 interface MusicPlayerProps {
@@ -7,6 +8,7 @@ interface MusicPlayerProps {
 }
 
 export function MusicPlayer({ music }: MusicPlayerProps) {
+  const resolvedUrl = useResolvedMediaUrl(music.url);
   const mediaRef = useRef<HTMLVideoElement | null>(null);
   const [isPlaying, setIsPlaying] = useState(false);
   const [userMuted, setUserMuted] = useState(false);
@@ -17,7 +19,7 @@ export function MusicPlayer({ music }: MusicPlayerProps) {
 
     el.volume = Math.max(0, Math.min(1, music.volume ?? 0.65));
 
-    if (!music.url || !music.enabled) {
+    if (!resolvedUrl || !music.enabled) {
       el.pause();
       setIsPlaying(false);
       return;
@@ -42,7 +44,7 @@ export function MusicPlayer({ music }: MusicPlayerProps) {
     attemptPlay();
 
     const handleFirstInteraction = () => {
-      if (!userMuted && music.enabled && music.url && el.paused) {
+      if (!userMuted && music.enabled && resolvedUrl && el.paused) {
         attemptPlay();
       }
     };
@@ -54,9 +56,9 @@ export function MusicPlayer({ music }: MusicPlayerProps) {
       window.removeEventListener('pointerdown', handleFirstInteraction);
       window.removeEventListener('keydown', handleFirstInteraction);
     };
-  }, [music.url, music.enabled, music.volume, userMuted]);
+  }, [resolvedUrl, music.enabled, music.volume, userMuted]);
 
-  if (!music.url) return null;
+  if (!resolvedUrl) return null;
 
   const togglePlayback = () => {
     const el = mediaRef.current;
@@ -77,7 +79,7 @@ export function MusicPlayer({ music }: MusicPlayerProps) {
     <>
       <video
         ref={mediaRef}
-        src={music.url}
+        src={resolvedUrl}
         loop
         playsInline
         preload="auto"

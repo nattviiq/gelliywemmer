@@ -1,5 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
+import type { User } from 'firebase/auth';
 import {
+  Cloud,
+  Eye,
   ImagePlus,
   Music,
   Plus,
@@ -13,6 +16,12 @@ import {
   X,
   ZoomIn,
 } from 'lucide-react';
+import { auth } from '../firebase.ts';
+import {
+  resolveCloudMediaUrl,
+  uploadBlobToFirestoreMedia,
+  useResolvedMediaUrl,
+} from '../services/cloudMedia.ts';
 import type {
   BlockStyle,
   ContactFolder,
@@ -21,7 +30,9 @@ import type {
   HighlightItem,
   SiteConfig,
 } from '../types.ts';
+import { CloudImage } from './CloudImage.tsx';
 import { ImageColorPicker } from './ImageColorPicker.tsx';
+import { LaceBlock } from './LaceBlock.tsx';
 
 export type AdminEditorTarget =
   | { kind: 'profile' }
@@ -50,8 +61,15 @@ interface AdminEditorModalsProps {
   target: AdminEditorTarget | null;
   config: SiteConfig;
   adminPin: string;
+  firebaseUser?: User | null;
+  onConnectGoogle?: () => Promise<User | null>;
   onClose: () => void;
-  onSaveConfig: (updater: (prev: SiteConfig) => SiteConfig) => Promise<boolean>;
+  onMinimizeForPreview: (resumeTarget: AdminEditorTarget) => void;
+  onUpdateDraft: (updater: (prev: SiteConfig) => SiteConfig) => void;
+  onRestoreDraft: (snapshot: SiteConfig) => void;
+  onCommitSave: (updater?: (prev: SiteConfig) => SiteConfig) => Promise<boolean>;
+  onSaveColor: (hex: string) => Promise<void>;
+  onDeleteSavedColor: (hex: string) => Promise<void>;
 }
 
 function readFileAsDataUrl(file: File): Promise<string> {
@@ -70,6 +88,10 @@ function readFileAsDataUrl(file: File): Promise<string> {
 }
 
 async function uploadAdminFile(file: File, adminPin: string): Promise<{ url: string; fileName: string }> {
+  const currentUser = auth.currentUser;
+  if (currentUser?.emailVerified && currentUser.email === 'nattanichaachi@gmail.com') {
+    return uploadBlobToFirestoreMedia(file, file.name);
+  }
   try {
     const res = await fetch('/api/upload', {
       method: 'POST',
@@ -103,8 +125,15 @@ export function AdminEditorModals({
   target,
   config,
   adminPin,
+  firebaseUser,
+  onConnectGoogle,
   onClose,
-  onSaveConfig,
+  onMinimizeForPreview,
+  onUpdateDraft,
+  onRestoreDraft,
+  onCommitSave,
+  onSaveColor,
+  onDeleteSavedColor,
 }: AdminEditorModalsProps) {
   const [uploading, setUploading] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -126,6 +155,7 @@ export function AdminEditorModals({
     originX: number;
     originY: number;
   }>({ active: false, startX: 0, startY: 0, originX: 0, originY: 0 });
+  const resolvedPageBgPreview = useResolvedMediaUrl(config.pageBgImageUrl);
 
   useEffect(() => {
     if (target) {
@@ -146,7 +176,7 @@ export function AdminEditorModals({
             coverUrl: '',
             images: [],
           };
-          void onSaveConfig((prev) => ({
+          onUpdateDraft((prev) => ({
             ...prev,
             highlights: [...(prev.highlights || []), created],
           }));
@@ -167,7 +197,7 @@ export function AdminEditorModals({
             coverUrl: '',
             photos: [],
           };
-          void onSaveConfig((prev) => ({
+          onUpdateDraft((prev) => ({
             ...prev,
             contactFolders: [...(prev.contactFolders || []), createdFolder],
           }));
@@ -188,13 +218,44 @@ export function AdminEditorModals({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [target]);
 
+  const [resolvedAvailableImages, setResolvedAvailableImages] = useState<
+    { label: string; url: string }[]
+  >([]);
+
+  useEffect(() => {
+    let active = true;
+    const candidates: { label: string; raw: string }[] = [];
+    if (config.profileImageUrl) candidates.push({ label: 'รูปโปรไฟล์', raw: config.profileImageUrl });
+    if (config.coverImageUrl) candidates.push({ label: 'รูปปก', raw: config.coverImageUrl });
+    if (config.pageBgImageUrl) candidates.push({ label: 'พื้นหลัง', raw: config.pageBgImageUrl });
+    if (config.frameImageUrl) candidates.push({ label: 'กรอบ', raw: config.frameImageUrl });
+
+    void Promise.all(
+      candidates.map(async (item) => ({
+        label: item.label,
+        url: await resolveCloudMediaUrl(item.raw),
+      })),
+    ).then((items) => {
+      if (active) {
+        setResolvedAvailableImages(items.filter((i) => Boolean(i.url)));
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [config.profileImageUrl, config.coverImageUrl, config.pageBgImageUrl, config.frameImageUrl]);
+
   if (!target) return null;
 
-  const handleCancel = async () => {
+  const isCloudOwner = Boolean(
+    (firebaseUser || auth.currentUser)?.emailVerified &&
+      (firebaseUser || auth.currentUser)?.email === 'nattanichaachi@gmail.com',
+  );
+
+  const handleCancel = () => {
     if (saving || uploading) return;
     if (snapshotRef.current) {
-      const original = snapshotRef.current;
-      await onSaveConfig(() => original);
+      onRestoreDraft(snapshotRef.current);
     }
     onClose();
   };
@@ -204,7 +265,14 @@ export function AdminEditorModals({
     setSaving(true);
     setError('');
     try {
-      const ok = await onSaveConfig((prev) => {
+      if (!isCloudOwner && onConnectGoogle) {
+        const connected = await onConnectGoogle();
+        if (!connected) {
+          setError('กรุณาเชื่อมต่อ Google เจ้าของร้าน (nattanichaachi@gmail.com) เพื่อบันทึกถาวร');
+          return;
+        }
+      }
+      const ok = await onCommitSave((prev) => {
         if (target.kind === 'font') {
           const trimmedFamily = googleFontFamily.trim();
           const trimmedUrl = googleFontUrl.trim();
@@ -234,11 +302,8 @@ export function AdminEditorModals({
     }
   };
 
-  const availableImages: { label: string; url: string }[] = [];
-  if (config.profileImageUrl) availableImages.push({ label: 'รูปโปรไฟล์', url: config.profileImageUrl });
-  if (config.coverImageUrl) availableImages.push({ label: 'รูปปก', url: config.coverImageUrl });
-  if (config.pageBgImageUrl) availableImages.push({ label: 'พื้นหลัง', url: config.pageBgImageUrl });
-  if (config.frameImageUrl) availableImages.push({ label: 'กรอบ', url: config.frameImageUrl });
+  const availableImages = resolvedAvailableImages;
+  const savedColors = config.savedColors || [];
 
   const handleUpload = async (
     file: File,
@@ -248,7 +313,7 @@ export function AdminEditorModals({
     setError('');
     try {
       const { url, fileName } = await uploadAdminFile(file, adminPin);
-      await onSaveConfig((prev) => {
+      onUpdateDraft((prev) => {
         const result = apply(url, fileName);
         return typeof result === 'function' ? result(prev) : result;
       });
@@ -263,18 +328,34 @@ export function AdminEditorModals({
     title: string,
     style: BlockStyle,
     onChangeStyle: (next: BlockStyle) => void,
+    variant: 'lace' | 'dashed' = 'lace',
   ) => (
     <div className="space-y-4">
-      <div className="flex items-center justify-between">
+      <div className="flex items-center justify-between gap-2">
         <h3 className="text-base font-bold text-[#5C3A47]">{title}</h3>
         <button
           type="button"
-          onClick={onClose}
+          onClick={handleCancel}
           aria-label="ปิด"
-          className="flex h-9 w-9 items-center justify-center rounded-full text-[#8D5F71] hover:bg-pink-50"
+          className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-[#8D5F71] hover:bg-pink-50"
         >
           <X className="h-4 w-4" />
         </button>
+      </div>
+
+      {/* Live Block Preview inside editor */}
+      <div className="rounded-2xl border border-pink-100 bg-[#FFF8FA] p-4 pt-5">
+        <span className="mb-2 block text-[11px] font-semibold text-[#8D5F71]">
+          ตัวอย่างบล็อคก่อนบันทึกจริง
+        </span>
+        <LaceBlock
+          variant={variant}
+          styleConfig={style}
+          innerClassName="px-4 py-3 text-center"
+        >
+          <div className="text-sm font-bold">{config.shopName || 'ตัวอย่างหัวข้อบล็อค'}</div>
+          <div className="mt-0.5 text-xs opacity-80">ตัวอย่างสีพื้นหลัง สีขอบโบว์ และตัวอักษร</div>
+        </LaceBlock>
       </div>
 
       <ImageColorPicker
@@ -282,6 +363,9 @@ export function AdminEditorModals({
         value={style.bgColor}
         onChange={(hex) => onChangeStyle({ ...style, bgColor: hex })}
         availableImages={availableImages}
+        savedColors={savedColors}
+        onSaveColor={onSaveColor}
+        onDeleteSavedColor={onDeleteSavedColor}
       />
 
       <ImageColorPicker
@@ -289,6 +373,9 @@ export function AdminEditorModals({
         value={style.laceColor}
         onChange={(hex) => onChangeStyle({ ...style, laceColor: hex })}
         availableImages={availableImages}
+        savedColors={savedColors}
+        onSaveColor={onSaveColor}
+        onDeleteSavedColor={onDeleteSavedColor}
       />
 
       <ImageColorPicker
@@ -296,6 +383,9 @@ export function AdminEditorModals({
         value={style.textColor}
         onChange={(hex) => onChangeStyle({ ...style, textColor: hex })}
         availableImages={availableImages}
+        savedColors={savedColors}
+        onSaveColor={onSaveColor}
+        onDeleteSavedColor={onDeleteSavedColor}
       />
 
       <div className="rounded-2xl border border-pink-100 bg-[#FFF9FB] p-3">
@@ -316,7 +406,7 @@ export function AdminEditorModals({
   );
 
   const updateFrameTransform = (patch: Partial<FrameTransform>) => {
-    void onSaveConfig((prev) => ({
+    onUpdateDraft((prev) => ({
       ...prev,
       frameTransform: {
         ...prev.frameTransform,
@@ -341,7 +431,7 @@ export function AdminEditorModals({
               <h3 className="text-base font-bold text-[#5C3A47]">แก้ไขรูปโปรไฟล์ (รูปภาพ / GIF)</h3>
               <button
                 type="button"
-                onClick={onClose}
+                onClick={handleCancel}
                 className="flex h-9 w-9 items-center justify-center rounded-full text-[#8D5F71] hover:bg-pink-50"
               >
                 <X className="h-4 w-4" />
@@ -363,7 +453,7 @@ export function AdminEditorModals({
             <div className="flex justify-center">
               <div className="h-28 w-28 overflow-hidden rounded-full border-2 border-pink-200 bg-[#FFF5F8]">
                 {config.profileImageUrl ? (
-                  <img
+                  <CloudImage
                     src={config.profileImageUrl}
                     alt="ตัวอย่างโปรไฟล์"
                     referrerPolicy="no-referrer"
@@ -389,7 +479,7 @@ export function AdminEditorModals({
               {config.profileImageUrl && (
                 <button
                   type="button"
-                  onClick={() => void onSaveConfig((prev) => ({ ...prev, profileImageUrl: '' }))}
+                  onClick={() => onUpdateDraft((prev) => ({ ...prev, profileImageUrl: '' }))}
                   className="flex min-h-[44px] items-center justify-center rounded-2xl border border-pink-200 px-3 text-rose-500 hover:bg-rose-50"
                   aria-label="ลบรูปโปรไฟล์"
                 >
@@ -406,7 +496,7 @@ export function AdminEditorModals({
               <h3 className="text-base font-bold text-[#5C3A47]">แก้ไขรูปปกหลังโปรไฟล์ (รูปภาพ / GIF)</h3>
               <button
                 type="button"
-                onClick={onClose}
+                onClick={handleCancel}
                 className="flex h-9 w-9 items-center justify-center rounded-full text-[#8D5F71] hover:bg-pink-50"
               >
                 <X className="h-4 w-4" />
@@ -427,7 +517,7 @@ export function AdminEditorModals({
             />
             <div className="h-36 w-full overflow-hidden rounded-2xl border border-pink-200 bg-[#FFF5F8]">
               {config.coverImageUrl ? (
-                <img
+                <CloudImage
                   src={config.coverImageUrl}
                   alt="ตัวอย่างรูปปก"
                   referrerPolicy="no-referrer"
@@ -452,7 +542,7 @@ export function AdminEditorModals({
               {config.coverImageUrl && (
                 <button
                   type="button"
-                  onClick={() => void onSaveConfig((prev) => ({ ...prev, coverImageUrl: '' }))}
+                  onClick={() => onUpdateDraft((prev) => ({ ...prev, coverImageUrl: '' }))}
                   className="flex min-h-[44px] items-center justify-center rounded-2xl border border-pink-200 px-3 text-rose-500 hover:bg-rose-50"
                   aria-label="ลบรูปปก"
                 >
@@ -469,7 +559,7 @@ export function AdminEditorModals({
               <h3 className="text-base font-bold text-[#5C3A47]">กรอบโปรไฟล์ (PNG / GIF) & จัดตำแหน่ง</h3>
               <button
                 type="button"
-                onClick={onClose}
+                onClick={handleCancel}
                 className="flex h-9 w-9 items-center justify-center rounded-full text-[#8D5F71] hover:bg-pink-50"
               >
                 <X className="h-4 w-4" />
@@ -511,7 +601,7 @@ export function AdminEditorModals({
             >
               <div className="h-28 w-28 overflow-hidden rounded-full border-4 border-white bg-[#FFEAF2] shadow-sm">
                 {config.profileImageUrl && (
-                  <img
+                  <CloudImage
                     src={config.profileImageUrl}
                     alt="โปรไฟล์"
                     referrerPolicy="no-referrer"
@@ -521,7 +611,7 @@ export function AdminEditorModals({
               </div>
 
               {config.frameImageUrl ? (
-                <img
+                <CloudImage
                   src={config.frameImageUrl}
                   alt="กรอบโปรไฟล์"
                   referrerPolicy="no-referrer"
@@ -634,7 +724,7 @@ export function AdminEditorModals({
                 <button
                   type="button"
                   onClick={() =>
-                    void onSaveConfig((prev) => ({
+                    onUpdateDraft((prev) => ({
                       ...prev,
                       frameImageUrl: '',
                       frameTransform: { x: 0, y: 0, scale: 1, rotation: 0 },
@@ -656,17 +746,48 @@ export function AdminEditorModals({
               <h3 className="text-base font-bold text-[#5C3A47]">พื้นหลังหน้าเว็บ</h3>
               <button
                 type="button"
-                onClick={onClose}
+                onClick={handleCancel}
                 className="flex h-9 w-9 items-center justify-center rounded-full text-[#8D5F71] hover:bg-pink-50"
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
+            {/* Live page background preview */}
+            <div
+              className="flex h-24 w-full items-center justify-center rounded-2xl border border-pink-200 p-3 shadow-inner"
+              style={{
+                backgroundColor: config.pageBgColor || '#FFF7FA',
+                ...(resolvedPageBgPreview
+                  ? {
+                      backgroundImage: `url(${resolvedPageBgPreview})`,
+                      backgroundSize: 'cover',
+                      backgroundPosition: 'center',
+                    }
+                  : {
+                      backgroundImage:
+                        'radial-gradient(circle at 50% 0%, rgba(255, 255, 255, 0.95) 0%, rgba(255, 229, 240, 0.52) 42%, rgba(255, 247, 250, 0.9) 100%)',
+                    }),
+              }}
+            >
+              <div
+                className="rounded-xl border px-4 py-2 text-xs font-semibold shadow-sm"
+                style={{
+                  backgroundColor: config.blockStyles.block1.bgColor,
+                  color: config.blockStyles.block1.textColor,
+                  borderColor: config.blockStyles.block1.laceColor,
+                }}
+              >
+                ตัวอย่างพื้นหลังหน้าเว็บ
+              </div>
+            </div>
             <ImageColorPicker
               label="สีพื้นหลังเว็บ"
               value={config.pageBgColor}
-              onChange={(hex) => void onSaveConfig((prev) => ({ ...prev, pageBgColor: hex }))}
+              onChange={(hex) => onUpdateDraft((prev) => ({ ...prev, pageBgColor: hex }))}
               availableImages={availableImages}
+              savedColors={savedColors}
+              onSaveColor={onSaveColor}
+              onDeleteSavedColor={onDeleteSavedColor}
             />
             <input
               ref={fileRef}
@@ -694,7 +815,7 @@ export function AdminEditorModals({
               {config.pageBgImageUrl && (
                 <button
                   type="button"
-                  onClick={() => void onSaveConfig((prev) => ({ ...prev, pageBgImageUrl: '' }))}
+                  onClick={() => onUpdateDraft((prev) => ({ ...prev, pageBgImageUrl: '' }))}
                   className="flex min-h-[44px] items-center justify-center rounded-2xl border border-pink-200 px-3 text-rose-500 hover:bg-rose-50"
                   aria-label="ลบภาพพื้นหลัง"
                 >
@@ -711,7 +832,7 @@ export function AdminEditorModals({
               <h3 className="text-base font-bold text-[#5C3A47]">แก้ไขชื่อร้าน & ไบโอ 1</h3>
               <button
                 type="button"
-                onClick={onClose}
+                onClick={handleCancel}
                 className="flex h-9 w-9 items-center justify-center rounded-full text-[#8D5F71] hover:bg-pink-50"
               >
                 <X className="h-4 w-4" />
@@ -723,7 +844,7 @@ export function AdminEditorModals({
                 type="text"
                 value={config.shopName}
                 onChange={(e) =>
-                  void onSaveConfig((prev) => ({ ...prev, shopName: e.target.value }))
+                  onUpdateDraft((prev) => ({ ...prev, shopName: e.target.value }))
                 }
                 className="w-full rounded-2xl border border-pink-200 bg-[#FFF9FB] px-3.5 py-2.5 text-sm text-[#5C3A47] outline-none focus:border-[#E685AA]"
               />
@@ -734,7 +855,7 @@ export function AdminEditorModals({
                 rows={3}
                 value={config.bio1}
                 onChange={(e) =>
-                  void onSaveConfig((prev) => ({ ...prev, bio1: e.target.value }))
+                  onUpdateDraft((prev) => ({ ...prev, bio1: e.target.value }))
                 }
                 className="w-full rounded-2xl border border-pink-200 bg-[#FFF9FB] px-3.5 py-2.5 text-sm text-[#5C3A47] outline-none focus:border-[#E685AA]"
               />
@@ -748,7 +869,7 @@ export function AdminEditorModals({
               <h3 className="text-base font-bold text-[#5C3A47]">แก้ไขข้อความบล็อคสอง</h3>
               <button
                 type="button"
-                onClick={onClose}
+                onClick={handleCancel}
                 className="flex h-9 w-9 items-center justify-center rounded-full text-[#8D5F71] hover:bg-pink-50"
               >
                 <X className="h-4 w-4" />
@@ -758,7 +879,7 @@ export function AdminEditorModals({
               rows={3}
               value={config.bio2}
               onChange={(e) =>
-                void onSaveConfig((prev) => ({ ...prev, bio2: e.target.value }))
+                onUpdateDraft((prev) => ({ ...prev, bio2: e.target.value }))
               }
               className="w-full rounded-2xl border border-pink-200 bg-[#FFF9FB] px-3.5 py-2.5 text-sm text-[#5C3A47] outline-none focus:border-[#E685AA]"
             />
@@ -771,7 +892,7 @@ export function AdminEditorModals({
               <h3 className="text-base font-bold text-[#5C3A47]">แก้ไขข้อความบล็อคคอนแทค</h3>
               <button
                 type="button"
-                onClick={onClose}
+                onClick={handleCancel}
                 className="flex h-9 w-9 items-center justify-center rounded-full text-[#8D5F71] hover:bg-pink-50"
               >
                 <X className="h-4 w-4" />
@@ -783,7 +904,7 @@ export function AdminEditorModals({
                 type="text"
                 value={config.contactTitle}
                 onChange={(e) =>
-                  void onSaveConfig((prev) => ({ ...prev, contactTitle: e.target.value }))
+                  onUpdateDraft((prev) => ({ ...prev, contactTitle: e.target.value }))
                 }
                 className="w-full rounded-2xl border border-pink-200 bg-[#FFF9FB] px-3.5 py-2.5 text-sm text-[#5C3A47] outline-none focus:border-[#E685AA]"
               />
@@ -794,7 +915,7 @@ export function AdminEditorModals({
                 rows={3}
                 value={config.contactNote}
                 onChange={(e) =>
-                  void onSaveConfig((prev) => ({ ...prev, contactNote: e.target.value }))
+                  onUpdateDraft((prev) => ({ ...prev, contactNote: e.target.value }))
                 }
                 placeholder="ปล่อยว่างได้..."
                 className="w-full rounded-2xl border border-pink-200 bg-[#FFF9FB] px-3.5 py-2.5 text-sm text-[#5C3A47] outline-none focus:border-[#E685AA]"
@@ -811,7 +932,7 @@ export function AdminEditorModals({
               </h3>
               <button
                 type="button"
-                onClick={onClose}
+                onClick={handleCancel}
                 className="flex h-9 w-9 items-center justify-center rounded-full text-[#8D5F71] hover:bg-pink-50"
               >
                 <X className="h-4 w-4" />
@@ -823,7 +944,7 @@ export function AdminEditorModals({
                 type="text"
                 value={config.contactLinks[target.index].label}
                 onChange={(e) =>
-                  void onSaveConfig((prev) => {
+                  onUpdateDraft((prev) => {
                     const nextLinks = [...prev.contactLinks] as SiteConfig['contactLinks'];
                     nextLinks[target.index] = {
                       ...nextLinks[target.index],
@@ -841,7 +962,7 @@ export function AdminEditorModals({
                 type="text"
                 value={config.contactLinks[target.index].sublabel}
                 onChange={(e) =>
-                  void onSaveConfig((prev) => {
+                  onUpdateDraft((prev) => {
                     const nextLinks = [...prev.contactLinks] as SiteConfig['contactLinks'];
                     nextLinks[target.index] = {
                       ...nextLinks[target.index],
@@ -859,7 +980,7 @@ export function AdminEditorModals({
                 type="url"
                 value={config.contactLinks[target.index].url}
                 onChange={(e) =>
-                  void onSaveConfig((prev) => {
+                  onUpdateDraft((prev) => {
                     const nextLinks = [...prev.contactLinks] as SiteConfig['contactLinks'];
                     nextLinks[target.index] = {
                       ...nextLinks[target.index],
@@ -877,7 +998,7 @@ export function AdminEditorModals({
               'สีและขอบบล็อคลิงก์นี้',
               config.contactLinks[target.index].style,
               (nextStyle) =>
-                void onSaveConfig((prev) => {
+                onUpdateDraft((prev) => {
                   const nextLinks = [...prev.contactLinks] as SiteConfig['contactLinks'];
                   nextLinks[target.index] = {
                     ...nextLinks[target.index],
@@ -885,6 +1006,7 @@ export function AdminEditorModals({
                   };
                   return { ...prev, contactLinks: nextLinks };
                 }),
+              'dashed',
             )}
           </div>
         )}
@@ -895,7 +1017,7 @@ export function AdminEditorModals({
               <h3 className="text-base font-bold text-[#5C3A47]">แก้ไขไบโอหน้าเครดิต</h3>
               <button
                 type="button"
-                onClick={onClose}
+                onClick={handleCancel}
                 className="flex h-9 w-9 items-center justify-center rounded-full text-[#8D5F71] hover:bg-pink-50"
               >
                 <X className="h-4 w-4" />
@@ -905,7 +1027,7 @@ export function AdminEditorModals({
               rows={3}
               value={config.creditBio}
               onChange={(e) =>
-                void onSaveConfig((prev) => ({ ...prev, creditBio: e.target.value }))
+                onUpdateDraft((prev) => ({ ...prev, creditBio: e.target.value }))
               }
               className="w-full rounded-2xl border border-pink-200 bg-[#FFF9FB] px-3.5 py-2.5 text-sm text-[#5C3A47] outline-none focus:border-[#E685AA]"
             />
@@ -918,7 +1040,7 @@ export function AdminEditorModals({
               <h3 className="text-base font-bold text-[#5C3A47]">แก้ไขคำบนปุ่มเขียนรีวิว</h3>
               <button
                 type="button"
-                onClick={onClose}
+                onClick={handleCancel}
                 className="flex h-9 w-9 items-center justify-center rounded-full text-[#8D5F71] hover:bg-pink-50"
               >
                 <X className="h-4 w-4" />
@@ -928,7 +1050,7 @@ export function AdminEditorModals({
               type="text"
               value={config.writeReviewLabel}
               onChange={(e) =>
-                void onSaveConfig((prev) => ({ ...prev, writeReviewLabel: e.target.value }))
+                onUpdateDraft((prev) => ({ ...prev, writeReviewLabel: e.target.value }))
               }
               className="w-full rounded-2xl border border-pink-200 bg-[#FFF9FB] px-3.5 py-2.5 text-sm text-[#5C3A47] outline-none focus:border-[#E685AA]"
             />
@@ -940,13 +1062,14 @@ export function AdminEditorModals({
             target.title,
             config.blockStyles[target.key],
             (nextStyle) =>
-              void onSaveConfig((prev) => ({
+              onUpdateDraft((prev) => ({
                 ...prev,
                 blockStyles: {
                   ...prev.blockStyles,
                   [target.key]: nextStyle,
                 },
               })),
+            target.key === 'block2' ? 'dashed' : 'lace',
           )}
 
         {target.kind === 'music' && (
@@ -958,7 +1081,7 @@ export function AdminEditorModals({
               </h3>
               <button
                 type="button"
-                onClick={onClose}
+                onClick={handleCancel}
                 className="flex h-9 w-9 items-center justify-center rounded-full text-[#8D5F71] hover:bg-pink-50"
               >
                 <X className="h-4 w-4" />
@@ -992,7 +1115,7 @@ export function AdminEditorModals({
                   type="checkbox"
                   checked={config.music.enabled}
                   onChange={(e) =>
-                    void onSaveConfig((prev) => ({
+                    onUpdateDraft((prev) => ({
                       ...prev,
                       music: { ...prev.music, enabled: e.target.checked },
                     }))
@@ -1014,7 +1137,7 @@ export function AdminEditorModals({
                   step={0.05}
                   value={config.music.volume ?? 0.65}
                   onChange={(e) =>
-                    void onSaveConfig((prev) => ({
+                    onUpdateDraft((prev) => ({
                       ...prev,
                       music: { ...prev.music, volume: Number(e.target.value) },
                     }))
@@ -1038,7 +1161,7 @@ export function AdminEditorModals({
                 <button
                   type="button"
                   onClick={() =>
-                    void onSaveConfig((prev) => ({
+                    onUpdateDraft((prev) => ({
                       ...prev,
                       music: { ...prev.music, url: '', fileName: '' },
                     }))
@@ -1062,7 +1185,7 @@ export function AdminEditorModals({
               </h3>
               <button
                 type="button"
-                onClick={onClose}
+                onClick={handleCancel}
                 className="flex h-9 w-9 items-center justify-center rounded-full text-[#8D5F71] hover:bg-pink-50"
               >
                 <X className="h-4 w-4" />
@@ -1126,7 +1249,7 @@ export function AdminEditorModals({
                 <button
                   type="button"
                   onClick={() =>
-                    void onSaveConfig((prev) => ({
+                    onUpdateDraft((prev) => ({
                       ...prev,
                       font: {
                         family: googleFontFamily.trim(),
@@ -1137,14 +1260,14 @@ export function AdminEditorModals({
                   }
                   className="flex-1 rounded-xl border border-pink-200 bg-white py-2 text-xs font-semibold text-[#6D3B4E] hover:bg-pink-50"
                 >
-                  ใช้งาน Google Font
+                  ดูตัวอย่าง Google Font
                 </button>
                 <button
                   type="button"
                   onClick={() => {
                     setGoogleFontFamily('');
                     setGoogleFontUrl('');
-                    void onSaveConfig((prev) => ({
+                    onUpdateDraft((prev) => ({
                       ...prev,
                       font: { family: '', sourceUrl: '', fileName: '' },
                     }));
@@ -1167,7 +1290,7 @@ export function AdminEditorModals({
               </h3>
               <button
                 type="button"
-                onClick={onClose}
+                onClick={handleCancel}
                 className="flex h-9 w-9 items-center justify-center rounded-full text-[#8D5F71] hover:bg-pink-50"
               >
                 <X className="h-4 w-4" />
@@ -1198,7 +1321,7 @@ export function AdminEditorModals({
                   type="checkbox"
                   checked={config.particles.enabled}
                   onChange={(e) =>
-                    void onSaveConfig((prev) => ({
+                    onUpdateDraft((prev) => ({
                       ...prev,
                       particles: { ...prev.particles, enabled: e.target.checked },
                     }))
@@ -1221,7 +1344,7 @@ export function AdminEditorModals({
                   step={0.05}
                   value={config.particles.opacity}
                   onChange={(e) =>
-                    void onSaveConfig((prev) => ({
+                    onUpdateDraft((prev) => ({
                       ...prev,
                       particles: { ...prev.particles, opacity: Number(e.target.value) },
                     }))
@@ -1242,7 +1365,7 @@ export function AdminEditorModals({
                   step={2}
                   value={config.particles.density}
                   onChange={(e) =>
-                    void onSaveConfig((prev) => ({
+                    onUpdateDraft((prev) => ({
                       ...prev,
                       particles: { ...prev.particles, density: Number(e.target.value) },
                     }))
@@ -1255,7 +1378,7 @@ export function AdminEditorModals({
             {config.particles.imageUrl && (
               <div className="flex items-center justify-between rounded-2xl border border-pink-100 bg-[#FFF9FB] p-2.5">
                 <div className="flex items-center gap-2">
-                  <img
+                  <CloudImage
                     src={config.particles.imageUrl}
                     alt="PNG เอฟเฟคโปรย"
                     referrerPolicy="no-referrer"
@@ -1266,7 +1389,7 @@ export function AdminEditorModals({
                 <button
                   type="button"
                   onClick={() =>
-                    void onSaveConfig((prev) => ({
+                    onUpdateDraft((prev) => ({
                       ...prev,
                       particles: { ...prev.particles, imageUrl: '' },
                     }))
@@ -1295,7 +1418,7 @@ export function AdminEditorModals({
           if (!currentHl) return null;
 
           const updateHighlight = (patch: Partial<HighlightItem>) => {
-            void onSaveConfig((prev) => ({
+            onUpdateDraft((prev) => ({
               ...prev,
               highlights: (prev.highlights || []).map((h) =>
                 h.id === currentHl.id ? { ...h, ...patch } : h,
@@ -1313,7 +1436,7 @@ export function AdminEditorModals({
                 const { url } = await uploadAdminFile(file, adminPin);
                 uploadedUrls.push(url);
               }
-              const ok = await onSaveConfig((prev) => ({
+              onUpdateDraft((prev) => ({
                 ...prev,
                 highlights: (prev.highlights || []).map((h) => {
                   if (h.id !== currentHl.id) return h;
@@ -1325,9 +1448,6 @@ export function AdminEditorModals({
                   };
                 }),
               }));
-              if (!ok) {
-                setError('อัปโหลดภาพแล้ว แต่บันทึกข้อมูลไม่สำเร็จ กรุณากดบันทึกอีกครั้ง');
-              }
             } catch (err) {
               setError(err instanceof Error ? err.message : 'อัปโหลดภาพไม่สำเร็จ');
             } finally {
@@ -1390,7 +1510,7 @@ export function AdminEditorModals({
                 <div className="flex items-center gap-3">
                   <div className="h-16 w-16 shrink-0 overflow-hidden rounded-full border-2 border-pink-200 bg-white">
                     {currentHl.coverUrl ? (
-                      <img
+                      <CloudImage
                         src={currentHl.coverUrl}
                         alt="ปกไฮไลท์"
                         referrerPolicy="no-referrer"
@@ -1470,7 +1590,7 @@ export function AdminEditorModals({
                         key={`${imgUrl}-${idx}`}
                         className="group relative aspect-[3/4] overflow-hidden rounded-xl border border-pink-200 bg-white"
                       >
-                        <img
+                        <CloudImage
                           src={imgUrl}
                           alt={`ภาพที่ ${idx + 1}`}
                           referrerPolicy="no-referrer"
@@ -1508,16 +1628,34 @@ export function AdminEditorModals({
                     <div className="flex items-center gap-2">
                       <button
                         type="button"
+                        disabled={saving || uploading}
                         onClick={async () => {
-                          await onSaveConfig((prev) => ({
-                            ...prev,
-                            highlights: (prev.highlights || []).filter(
-                              (h) => h.id !== currentHl.id,
-                            ),
-                          }));
-                          onClose();
+                          setSaving(true);
+                          setError('');
+                          try {
+                            if (!isCloudOwner && onConnectGoogle) {
+                              const connected = await onConnectGoogle();
+                              if (!connected) {
+                                setError('กรุณาเชื่อมต่อ Google (nattanichaachi@gmail.com) เพื่อลบถาวร');
+                                return;
+                              }
+                            }
+                            const ok = await onCommitSave((prev) => ({
+                              ...prev,
+                              highlights: (prev.highlights || []).filter(
+                                (h) => h.id !== currentHl.id,
+                              ),
+                            }));
+                            if (ok) {
+                              onClose();
+                            } else {
+                              setError('ลบไฮไลท์ไม่สำเร็จ กรุณาลองอีกครั้ง');
+                            }
+                          } finally {
+                            setSaving(false);
+                          }
                         }}
-                        className="rounded-xl bg-rose-500 px-3 py-1.5 text-xs font-semibold text-white hover:bg-rose-600"
+                        className="rounded-xl bg-rose-500 px-3 py-1.5 text-xs font-semibold text-white hover:bg-rose-600 disabled:opacity-60"
                       >
                         ยืนยันลบไฮไลท์นี้
                       </button>
@@ -1566,7 +1704,7 @@ export function AdminEditorModals({
                 maxLength={60}
                 value={config.contactFoldersTitle ?? 'all'}
                 onChange={(e) =>
-                  void onSaveConfig((prev) => ({
+                  onUpdateDraft((prev) => ({
                     ...prev,
                     contactFoldersTitle: e.target.value,
                   }))
@@ -1583,7 +1721,7 @@ export function AdminEditorModals({
           if (!currentFolder) return null;
 
           const updateFolder = (patch: Partial<ContactFolder>) => {
-            void onSaveConfig((prev) => ({
+            onUpdateDraft((prev) => ({
               ...prev,
               contactFolders: (prev.contactFolders || []).map((f) =>
                 f.id === currentFolder.id ? { ...f, ...patch } : f,
@@ -1619,7 +1757,7 @@ export function AdminEditorModals({
                   caption: '',
                 });
               }
-              const ok = await onSaveConfig((prev) => ({
+              onUpdateDraft((prev) => ({
                 ...prev,
                 contactFolders: (prev.contactFolders || []).map((f) => {
                   if (f.id !== currentFolder.id) return f;
@@ -1631,9 +1769,6 @@ export function AdminEditorModals({
                   };
                 }),
               }));
-              if (!ok) {
-                setError('อัปโหลดภาพแล้ว แต่บันทึกข้อมูลไม่สำเร็จ กรุณากดบันทึกอีกครั้ง');
-              }
             } catch (err) {
               setError(err instanceof Error ? err.message : 'อัปโหลดภาพไม่สำเร็จ');
             } finally {
@@ -1696,7 +1831,7 @@ export function AdminEditorModals({
                 <div className="flex items-center gap-3">
                   <div className="aspect-square h-16 w-16 shrink-0 overflow-hidden rounded-2xl border-2 border-pink-200 bg-white">
                     {currentFolder.coverUrl ? (
-                      <img
+                      <CloudImage
                         src={currentFolder.coverUrl}
                         alt="ปกโฟลเดอร์"
                         referrerPolicy="no-referrer"
@@ -1777,7 +1912,7 @@ export function AdminEditorModals({
                         className="flex flex-col rounded-2xl border border-pink-100 bg-white p-2 shadow-2xs"
                       >
                         <div className="relative aspect-square w-full overflow-hidden rounded-xl border border-pink-100 bg-[#FFF8FA]">
-                          <img
+                          <CloudImage
                             src={photo.url}
                             alt={photo.caption || `ภาพที่ ${idx + 1}`}
                             referrerPolicy="no-referrer"
@@ -1819,16 +1954,34 @@ export function AdminEditorModals({
                     <div className="flex items-center gap-2">
                       <button
                         type="button"
+                        disabled={saving || uploading}
                         onClick={async () => {
-                          await onSaveConfig((prev) => ({
-                            ...prev,
-                            contactFolders: (prev.contactFolders || []).filter(
-                              (f) => f.id !== currentFolder.id,
-                            ),
-                          }));
-                          onClose();
+                          setSaving(true);
+                          setError('');
+                          try {
+                            if (!isCloudOwner && onConnectGoogle) {
+                              const connected = await onConnectGoogle();
+                              if (!connected) {
+                                setError('กรุณาเชื่อมต่อ Google (nattanichaachi@gmail.com) เพื่อลบถาวร');
+                                return;
+                              }
+                            }
+                            const ok = await onCommitSave((prev) => ({
+                              ...prev,
+                              contactFolders: (prev.contactFolders || []).filter(
+                                (f) => f.id !== currentFolder.id,
+                              ),
+                            }));
+                            if (ok) {
+                              onClose();
+                            } else {
+                              setError('ลบโฟลเดอร์ไม่สำเร็จ กรุณาลองอีกครั้ง');
+                            }
+                          } finally {
+                            setSaving(false);
+                          }
                         }}
-                        className="rounded-xl bg-rose-500 px-3 py-1.5 text-xs font-semibold text-white hover:bg-rose-600"
+                        className="rounded-xl bg-rose-500 px-3 py-1.5 text-xs font-semibold text-white hover:bg-rose-600 disabled:opacity-60"
                       >
                         ยืนยันลบโฟลเดอร์นี้
                       </button>
@@ -1856,30 +2009,66 @@ export function AdminEditorModals({
           );
         })()}
 
+        {!isCloudOwner && onConnectGoogle && (
+          <div className="mt-4 flex flex-col gap-2 rounded-2xl border border-pink-200 bg-[#FFF8FA] p-3 text-center">
+            <p className="text-xs font-medium text-[#7B445A]">
+              เชื่อมต่อบัญชี Google เจ้าของร้านเพื่อบันทึกข้อมูลลงฐานข้อมูลถาวร
+            </p>
+            <button
+              type="button"
+              onClick={() => void onConnectGoogle()}
+              className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl border border-pink-300 bg-white px-3 text-xs font-semibold text-[#6D3B4E] shadow-2xs hover:bg-pink-50"
+            >
+              <Cloud className="h-3.5 w-3.5 text-[#DF749D]" />
+              เชื่อมต่อ Google (nattanichaachi@gmail.com)
+            </button>
+          </div>
+        )}
+
         {error && (
           <p className="mt-3 text-center text-xs font-medium text-rose-500" role="alert">
             {error}
           </p>
         )}
 
-        <div className="mt-4 flex items-center gap-2.5">
+        <div className="mt-4 space-y-2">
           <button
             type="button"
             disabled={saving || uploading}
-            onClick={handleCancel}
-            className="flex min-h-[44px] flex-1 items-center justify-center rounded-2xl border border-pink-200 bg-[#FFF8FA] text-sm font-semibold text-[#8D5F71] hover:bg-pink-50 disabled:opacity-60"
+            onClick={() => {
+              let resumeTarget: AdminEditorTarget = target;
+              if (target.kind === 'highlight' && activeHighlightId) {
+                resumeTarget = { kind: 'highlight', highlightId: activeHighlightId };
+              } else if (target.kind === 'contactFolder' && activeFolderId) {
+                resumeTarget = { kind: 'contactFolder', folderId: activeFolderId };
+              }
+              onMinimizeForPreview(resumeTarget);
+            }}
+            className="flex min-h-[42px] w-full items-center justify-center gap-1.5 rounded-2xl border border-pink-200 bg-[#FFF8FA] px-4 text-xs font-semibold text-[#6D3B4E] hover:bg-pink-50 disabled:opacity-60"
           >
-            ยกเลิก
+            <Eye className="h-4 w-4 text-[#DF749D]" />
+            <span>ดูตัวอย่างหน้าเว็บจริง (ยังไม่บันทึก)</span>
           </button>
-          <button
-            type="button"
-            disabled={saving || uploading}
-            onClick={() => void handleExplicitSave()}
-            className="flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-2xl bg-[#EC8FB2] text-sm font-semibold text-white shadow-sm hover:bg-[#E27CA3] disabled:opacity-60"
-          >
-            <Save className="h-4 w-4" />
-            {saving ? 'กำลังบันทึก...' : 'บันทึก'}
-          </button>
+
+          <div className="flex items-center gap-2.5">
+            <button
+              type="button"
+              disabled={saving || uploading}
+              onClick={handleCancel}
+              className="flex min-h-[44px] flex-1 items-center justify-center rounded-2xl border border-pink-200 bg-white text-sm font-semibold text-[#8D5F71] hover:bg-pink-50 disabled:opacity-60"
+            >
+              ยกเลิก
+            </button>
+            <button
+              type="button"
+              disabled={saving || uploading}
+              onClick={() => void handleExplicitSave()}
+              className="flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-2xl bg-[#EC8FB2] text-sm font-semibold text-white shadow-sm hover:bg-[#E27CA3] disabled:opacity-60"
+            >
+              <Save className="h-4 w-4" />
+              {saving ? 'กำลังบันทึกจริง...' : 'บันทึกจริง'}
+            </button>
+          </div>
         </div>
       </div>
     </div>

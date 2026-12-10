@@ -92,6 +92,7 @@ export interface SiteConfig {
   music: MusicSettings;
   particles: ParticleSettings;
   font: FontSettings;
+  savedColors: string[];
 }
 
 export interface ReviewItem {

@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { ChevronLeft, ChevronRight, Image as ImageIcon, X } from 'lucide-react';
 import type { HighlightItem } from '../types.ts';
+import { CloudImage } from './CloudImage.tsx';
 
 interface HighlightViewerModalProps {
   highlight: HighlightItem | null;
@@ -80,10 +81,9 @@ export function HighlightViewerModal({ highlight, onClose }: HighlightViewerModa
             <div className="flex min-w-0 items-center gap-2.5">
               <div className="h-8 w-8 shrink-0 overflow-hidden rounded-full border border-white/70 bg-pink-100">
                 {highlight.coverUrl ? (
-                  <img
+                  <CloudImage
                     src={highlight.coverUrl}
                     alt={highlight.title}
-                    referrerPolicy="no-referrer"
                     className="h-full w-full object-cover"
                   />
                 ) : (
@@ -111,10 +111,9 @@ export function HighlightViewerModal({ highlight, onClose }: HighlightViewerModa
         {/* Main story slide */}
         <div className="relative flex flex-1 items-center justify-center bg-[#2C1820]">
           {currentSrc ? (
-            <img
+            <CloudImage
               src={currentSrc}
               alt={`${highlight.title} (${safeIdx + 1}/${slides.length})`}
-              referrerPolicy="no-referrer"
               className="max-h-full w-full object-contain select-none"
             />
           ) : (

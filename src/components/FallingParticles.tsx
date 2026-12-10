@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react';
+import { useResolvedMediaUrl } from '../services/cloudMedia.ts';
 import type { ParticleSettings } from '../types.ts';
 
 interface Particle {
@@ -20,13 +21,14 @@ interface FallingParticlesProps {
 }
 
 export function FallingParticles({ settings }: FallingParticlesProps) {
+  const resolvedImageUrl = useResolvedMediaUrl(settings.imageUrl);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const customImageRef = useRef<HTMLImageElement | null>(null);
   const customImageLoadedRef = useRef(false);
 
   useEffect(() => {
     customImageLoadedRef.current = false;
-    if (!settings.imageUrl) {
+    if (!resolvedImageUrl) {
       customImageRef.current = null;
       return;
     }
@@ -40,8 +42,8 @@ export function FallingParticles({ settings }: FallingParticlesProps) {
       customImageRef.current = null;
       customImageLoadedRef.current = false;
     };
-    img.src = settings.imageUrl;
-  }, [settings.imageUrl]);
+    img.src = resolvedImageUrl;
+  }, [resolvedImageUrl]);
 
   useEffect(() => {
     if (!settings.enabled) return;

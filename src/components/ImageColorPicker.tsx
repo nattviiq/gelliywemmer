@@ -1,11 +1,14 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Pipette, Upload, X } from 'lucide-react';
+import { Bookmark, BookmarkCheck, Pipette, Trash2, Upload, X } from 'lucide-react';
 
 interface ImageColorPickerProps {
   label: string;
   value: string;
   onChange: (hex: string) => void;
   availableImages?: { label: string; url: string }[];
+  savedColors?: string[];
+  onSaveColor?: (hex: string) => void | Promise<void>;
+  onDeleteSavedColor?: (hex: string) => void | Promise<void>;
 }
 
 const PASTEL_PRESETS = [
@@ -31,17 +34,32 @@ export function ImageColorPicker({
   value,
   onChange,
   availableImages = [],
+  savedColors = [],
+  onSaveColor,
+  onDeleteSavedColor,
 }: ImageColorPickerProps) {
   const [hexDraft, setHexDraft] = useState(value);
   const [samplerOpen, setSamplerOpen] = useState(false);
   const [samplerSrc, setSamplerSrc] = useState('');
   const [hoverColor, setHoverColor] = useState('');
+  const [savingColor, setSavingColor] = useState(false);
+  const [swatchFeedback, setSwatchFeedback] = useState('');
+  const [manageSavedColors, setManageSavedColors] = useState(false);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const tempFileRef = useRef<HTMLInputElement | null>(null);
+  const swatchTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     setHexDraft(value);
   }, [value]);
+
+  useEffect(() => {
+    return () => {
+      if (swatchTimerRef.current !== null) {
+        window.clearTimeout(swatchTimerRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (!samplerOpen) return;
@@ -71,6 +89,41 @@ export function ImageColorPicker({
     };
     img.src = samplerSrc;
   }, [samplerOpen, samplerSrc]);
+
+  const normalizedValue = /^#[0-9A-Fa-f]{6}$/.test(value.trim())
+    ? value.trim().toUpperCase()
+    : '#FFFFFF';
+  const isAlreadySaved = savedColors.some((c) => c.toUpperCase() === normalizedValue);
+
+  const flashSwatchFeedback = (msg: string) => {
+    setSwatchFeedback(msg);
+    if (swatchTimerRef.current !== null) {
+      window.clearTimeout(swatchTimerRef.current);
+    }
+    swatchTimerRef.current = window.setTimeout(() => {
+      setSwatchFeedback('');
+      swatchTimerRef.current = null;
+    }, 2200);
+  };
+
+  const handleSaveCurrentColor = async () => {
+    if (!onSaveColor || savingColor) return;
+    if (isAlreadySaved) {
+      flashSwatchFeedback('มีสีนี้ในรายการแล้ว');
+      return;
+    }
+    if (savedColors.length >= 40) {
+      flashSwatchFeedback('บันทึกได้สูงสุด 40 สี กรุณาลบสีเก่าออกก่อน');
+      return;
+    }
+    setSavingColor(true);
+    try {
+      await onSaveColor(normalizedValue);
+      flashSwatchFeedback(`บันทึกสี ${normalizedValue} แล้ว`);
+    } finally {
+      setSavingColor(false);
+    }
+  };
 
   const handleHexInput = (raw: string) => {
     setHexDraft(raw);
@@ -130,14 +183,14 @@ export function ImageColorPicker({
   };
 
   return (
-    <div className="space-y-2 rounded-2xl border border-pink-100 bg-[#FFF9FB] p-3">
-      <div className="flex items-center justify-between gap-2">
+    <div className="space-y-2.5 rounded-2xl border border-pink-100 bg-[#FFF9FB] p-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="text-xs font-semibold text-[#6D3B4E]">{label}</span>
         <div className="flex items-center gap-1.5">
           <button
             type="button"
             onClick={handleNativeEyeDropper}
-            className="inline-flex items-center gap-1 rounded-xl border border-pink-200 bg-white px-2.5 py-1.5 text-xs font-medium text-[#7B445A] hover:bg-pink-50"
+            className="inline-flex min-h-[34px] items-center gap-1 rounded-xl border border-pink-200 bg-white px-2.5 text-xs font-medium whitespace-nowrap text-[#7B445A] hover:bg-pink-50"
             title="ดูดสีจากหน้าจอหรือภาพ"
           >
             <Pipette className="h-3.5 w-3.5 text-[#DF749D]" />
@@ -146,7 +199,7 @@ export function ImageColorPicker({
           <button
             type="button"
             onClick={() => setSamplerOpen((p) => !p)}
-            className="inline-flex items-center rounded-xl border border-pink-200 bg-white px-2 py-1.5 text-[11px] font-medium text-[#8D5F71] hover:bg-pink-50"
+            className="inline-flex min-h-[34px] items-center rounded-xl border border-pink-200 bg-white px-2.5 text-[11px] font-medium whitespace-nowrap text-[#8D5F71] hover:bg-pink-50"
           >
             {samplerOpen ? 'ซ่อนภาพ' : 'เลือกจากรูป'}
           </button>
@@ -156,9 +209,9 @@ export function ImageColorPicker({
       <div className="flex items-center gap-2">
         <input
           type="color"
-          value={/^#[0-9A-Fa-f]{6}$/.test(value) ? value : '#FFFFFF'}
+          value={normalizedValue}
           onChange={(e) => onChange(e.target.value.toUpperCase())}
-          className="h-9 w-10 cursor-pointer rounded-xl border border-pink-200 bg-white p-0.5"
+          className="h-10 w-11 cursor-pointer rounded-xl border border-pink-200 bg-white p-0.5"
           aria-label={`${label} ตัวเลือกสี`}
         />
         <input
@@ -167,8 +220,28 @@ export function ImageColorPicker({
           onChange={(e) => handleHexInput(e.target.value)}
           placeholder="#FFFFFF"
           maxLength={7}
-          className="flex-1 rounded-xl border border-pink-200 bg-white px-3 py-1.5 font-mono text-xs uppercase text-[#5C3A47] outline-none focus:border-[#E685AA]"
+          className="min-w-0 flex-1 rounded-xl border border-pink-200 bg-white px-3 py-2 font-mono text-xs uppercase text-[#5C3A47] outline-none focus:border-[#E685AA]"
         />
+        {onSaveColor && (
+          <button
+            type="button"
+            disabled={savingColor}
+            onClick={() => void handleSaveCurrentColor()}
+            className={`inline-flex min-h-[40px] shrink-0 items-center gap-1 rounded-xl border px-3 text-xs font-semibold whitespace-nowrap transition-colors ${
+              isAlreadySaved
+                ? 'border-pink-200 bg-[#FFEBF2] text-[#7B445A]'
+                : 'border-pink-200 bg-white text-[#6D3B4E] hover:bg-pink-50'
+            }`}
+            title="บันทึกโค้ดสีนี้ไว้ใช้ซ้ำ"
+          >
+            {isAlreadySaved ? (
+              <BookmarkCheck className="h-3.5 w-3.5 text-[#DF749D]" />
+            ) : (
+              <Bookmark className="h-3.5 w-3.5 text-[#DF749D]" />
+            )}
+            <span>{savingColor ? 'กำลังบันทึก...' : isAlreadySaved ? 'บันทึกแล้ว' : 'บันทึกสีนี้'}</span>
+          </button>
+        )}
       </div>
 
       <div className="flex flex-wrap gap-1.5 pt-0.5">
@@ -180,7 +253,7 @@ export function ImageColorPicker({
             title={preset}
             aria-label={`เลือกสี ${preset}`}
             className={`h-6 w-6 rounded-full border transition-transform hover:scale-110 ${
-              value.toUpperCase() === preset
+              normalizedValue === preset
                 ? 'border-[#D9608E] ring-2 ring-[#F7B2CC]'
                 : 'border-pink-200'
             }`}
@@ -188,6 +261,81 @@ export function ImageColorPicker({
           />
         ))}
       </div>
+
+      {/* Saved Colors Section */}
+      {onSaveColor && (
+        <div className="border-t border-pink-100/90 pt-2">
+          <div className="mb-1.5 flex items-center justify-between gap-2">
+            <span className="text-[11px] font-semibold text-[#7B445A]">
+              สีที่บันทึกไว้ ({savedColors.length}/40)
+            </span>
+            <div className="flex items-center gap-2">
+              {swatchFeedback && (
+                <span className="text-[11px] font-medium text-[#D65F8D]" role="status">
+                  {swatchFeedback}
+                </span>
+              )}
+              {savedColors.length > 0 && onDeleteSavedColor && (
+                <button
+                  type="button"
+                  onClick={() => setManageSavedColors((p) => !p)}
+                  className="inline-flex items-center gap-1 rounded-lg px-1.5 py-0.5 text-[11px] font-semibold text-[#8D5F71] hover:bg-pink-50 hover:text-[#D65F8D]"
+                >
+                  <Trash2 className="h-3 w-3" />
+                  <span>{manageSavedColors ? 'เสร็จสิ้น' : 'ลบสี'}</span>
+                </button>
+              )}
+            </div>
+          </div>
+
+          {savedColors.length === 0 ? (
+            <p className="text-[11px] text-[#9B6B7D]">
+              ยังไม่มีสีที่บันทึก กด &ldquo;บันทึกสีนี้&rdquo; เพื่อเก็บไว้ใช้ได้ทุกบล็อค
+            </p>
+          ) : (
+            <div className="flex flex-wrap gap-2">
+              {savedColors.map((hex) => {
+                const upper = hex.toUpperCase();
+                const isSelected = normalizedValue === upper;
+                return (
+                  <div key={upper} className="relative">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (manageSavedColors && onDeleteSavedColor) {
+                          void onDeleteSavedColor(upper);
+                        } else {
+                          onChange(upper);
+                        }
+                      }}
+                      title={manageSavedColors ? `ลบสี ${upper}` : `ใช้สี ${upper}`}
+                      aria-label={manageSavedColors ? `ลบสีที่บันทึก ${upper}` : `เลือกสีที่บันทึก ${upper}`}
+                      className={`h-7 w-7 rounded-full border transition-transform hover:scale-110 ${
+                        isSelected && !manageSavedColors
+                          ? 'border-[#D9608E] ring-2 ring-[#F7B2CC]'
+                          : manageSavedColors
+                            ? 'border-rose-300 ring-1 ring-rose-200'
+                            : 'border-pink-200'
+                      }`}
+                      style={{ backgroundColor: upper }}
+                    />
+                    {manageSavedColors && onDeleteSavedColor && (
+                      <button
+                        type="button"
+                        onClick={() => void onDeleteSavedColor(upper)}
+                        aria-label={`ยืนยันลบสี ${upper}`}
+                        className="absolute -top-1 -right-1 flex h-4 w-4 items-center justify-center rounded-full bg-rose-500 text-white shadow-xs hover:bg-rose-600"
+                      >
+                        <X className="h-2.5 w-2.5" />
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
 
       {samplerOpen && (
         <div className="mt-2 space-y-2 rounded-xl border border-pink-200 bg-white p-2.5">

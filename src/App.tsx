@@ -1,8 +1,12 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
 import {
   Check,
+  Cloud,
   Download,
   ExternalLink,
+  Eye,
+  EyeOff,
   FolderOpen,
   Heart,
   Image as ImageIcon,
@@ -11,6 +15,7 @@ import {
   Palette,
   Pencil,
   Plus,
+  RotateCcw,
   Save,
   Sparkles,
   Trash2,
@@ -18,6 +23,7 @@ import {
   X,
 } from 'lucide-react';
 import { AdminEditorModals, type AdminEditorTarget } from './components/AdminEditorModals.tsx';
+import { CloudImage } from './components/CloudImage.tsx';
 import { FallingParticles } from './components/FallingParticles.tsx';
 import { FolderGalleryModal } from './components/FolderGalleryModal.tsx';
 import { HighlightViewerModal } from './components/HighlightViewerModal.tsx';
@@ -26,8 +32,13 @@ import { MusicPlayer } from './components/MusicPlayer.tsx';
 import { PinModal } from './components/PinModal.tsx';
 import { ReviewModal } from './components/ReviewModal.tsx';
 import { DEFAULT_SITE_CONFIG } from './defaultConfig.ts';
-import type { HighlightItem, ReviewItem, SiteConfig, SiteDataResponse } from './types.ts';
+import { auth, googleProvider } from './firebase.ts';
+import { useResolvedMediaUrl } from './services/cloudMedia.ts';
+import { deleteCloudReview, loadCloudSiteData, saveCloudSiteData } from './services/firestoreStore.ts';
+import type { ReviewItem, SiteConfig, SiteDataResponse } from './types.ts';
 import { formatCreditDate } from './utils/dateFormat.ts';
+
+const OWNER_ADMIN_EMAIL = 'nattanichaachi@gmail.com';
 
 function normalizeExternalUrl(raw: string): string {
   const trimmed = raw.trim();
@@ -45,10 +56,17 @@ export default function App() {
   const [pinModalOpen, setPinModalOpen] = useState(false);
   const [adminPin, setAdminPin] = useState<string | null>(null);
   const isAdmin = adminPin !== null;
+  const [firebaseUser, setFirebaseUser] = useState<User | null>(() => auth.currentUser);
+  const isCloudOwner = Boolean(
+    firebaseUser?.emailVerified && firebaseUser.email === OWNER_ADMIN_EMAIL,
+  );
 
   const [reviewModalOpen, setReviewModalOpen] = useState(false);
   const [editorTarget, setEditorTarget] = useState<AdminEditorTarget | null>(null);
-  const [activeHighlight, setActiveHighlight] = useState<HighlightItem | null>(null);
+  const [minimizedTarget, setMinimizedTarget] = useState<AdminEditorTarget | null>(null);
+  const [draftConfig, setDraftConfig] = useState<SiteConfig | null>(null);
+  const [isPreviewMode, setIsPreviewMode] = useState(false);
+  const [activeHighlightId, setActiveHighlightId] = useState<string | null>(null);
   const [activeFolderId, setActiveFolderId] = useState<string | null>(null);
   const [lightboxImage, setLightboxImage] = useState<string | null>(null);
   const [saveFeedback, setSaveFeedback] = useState('');
@@ -57,9 +75,21 @@ export default function App() {
   const [exportingZip, setExportingZip] = useState(false);
   const [savingDock, setSavingDock] = useState(false);
   const configRef = React.useRef<SiteConfig>(DEFAULT_SITE_CONFIG);
+  const draftRef = React.useRef<SiteConfig | null>(null);
+  const lastCloudConfigRef = React.useRef<SiteConfig | null>(null);
   const saveDirtyRef = React.useRef(false);
   const saveRunningPromiseRef = React.useRef<Promise<boolean> | null>(null);
   const feedbackTimerRef = React.useRef<number | null>(null);
+
+  const displayConfig = draftConfig ?? config;
+  const hasUnsavedChanges = useMemo(
+    () => draftConfig !== null && JSON.stringify(draftConfig) !== JSON.stringify(config),
+    [draftConfig, config],
+  );
+  const showAdminControls = isAdmin && !isPreviewMode;
+
+  const resolvedPageBgUrl = useResolvedMediaUrl(displayConfig.pageBgImageUrl);
+  const resolvedFontSourceUrl = useResolvedMediaUrl(displayConfig.font.sourceUrl);
 
   const showFeedback = useCallback((message: string) => {
     setSaveFeedback(message);
@@ -69,7 +99,7 @@ export default function App() {
     feedbackTimerRef.current = window.setTimeout(() => {
       setSaveFeedback('');
       feedbackTimerRef.current = null;
-    }, 2200);
+    }, 2600);
   }, []);
 
   useEffect(() => {
@@ -77,44 +107,99 @@ export default function App() {
   }, [config]);
 
   useEffect(() => {
+    draftRef.current = draftConfig;
+  }, [draftConfig]);
+
+  useEffect(() => {
+    const unsubscribe = onAuthStateChanged(auth, (user) => {
+      setFirebaseUser(user);
+    });
+    return () => unsubscribe();
+  }, []);
+
+  const handleConnectGoogle = useCallback(async (): Promise<User | null> => {
+    try {
+      const current = auth.currentUser;
+      if (current?.emailVerified && current.email === OWNER_ADMIN_EMAIL) {
+        setFirebaseUser(current);
+        return current;
+      }
+      if (current) {
+        await signOut(auth);
+      }
+      const cred = await signInWithPopup(auth, googleProvider);
+      if (cred.user.email !== OWNER_ADMIN_EMAIL || !cred.user.emailVerified) {
+        await signOut(auth);
+        setFirebaseUser(null);
+        showFeedback(`กรุณาใช้บัญชี ${OWNER_ADMIN_EMAIL}`);
+        return null;
+      }
+      setFirebaseUser(cred.user);
+      showFeedback('เชื่อมต่อ Google สำเร็จแล้ว');
+      return cred.user;
+    } catch {
+      showFeedback('ยกเลิกการเชื่อมต่อ Google');
+      return null;
+    }
+  }, [showFeedback]);
+
+  useEffect(() => {
+    let active = true;
     const exported = (window as unknown as { __EXPORTED_SITE_DATA__?: SiteDataResponse })
       .__EXPORTED_SITE_DATA__;
-    if (exported?.config) {
-      let resolvedConfig = exported.config;
-      let resolvedReviews = Array.isArray(exported.reviews) ? exported.reviews : [];
-      try {
-        const localCfg = localStorage.getItem('pink_lace_static_config');
-        const localRev = localStorage.getItem('pink_lace_static_reviews');
-        if (localCfg) resolvedConfig = JSON.parse(localCfg) as SiteConfig;
-        if (localRev) resolvedReviews = JSON.parse(localRev) as ReviewItem[];
-      } catch {
-        // Ignore storage errors
-      }
-      configRef.current = resolvedConfig;
-      setConfig(resolvedConfig);
-      setReviews(resolvedReviews);
-      setLoading(false);
-      return;
-    }
 
-    let active = true;
-    fetch('/api/site', { cache: 'no-store' })
-      .then(async (res) => {
+    async function bootstrap() {
+      let cloudReviews: ReviewItem[] = [];
+      try {
+        const cloud = await loadCloudSiteData();
+        if (!active) return;
+        cloudReviews = cloud.reviews;
+        if (cloud.exists) {
+          lastCloudConfigRef.current = cloud.config;
+          configRef.current = cloud.config;
+          setConfig(cloud.config);
+          setReviews(cloud.reviews);
+          return;
+        }
+      } catch {
+        // Fallback to local Express / static data below
+      }
+
+      if (exported?.config && active) {
+        let resolvedConfig = exported.config;
+        let resolvedReviews = Array.isArray(exported.reviews) ? exported.reviews : [];
+        try {
+          const localCfg = localStorage.getItem('pink_lace_static_config');
+          const localRev = localStorage.getItem('pink_lace_static_reviews');
+          if (localCfg) resolvedConfig = JSON.parse(localCfg) as SiteConfig;
+          if (localRev) resolvedReviews = JSON.parse(localRev) as ReviewItem[];
+        } catch {
+          // Ignore storage errors
+        }
+        configRef.current = resolvedConfig;
+        setConfig(resolvedConfig);
+        setReviews(cloudReviews.length > 0 ? cloudReviews : resolvedReviews);
+        return;
+      }
+
+      try {
+        const res = await fetch('/api/site', { cache: 'no-store' });
         const ct = res.headers.get('content-type') || '';
         if (!res.ok || !ct.includes('application/json')) {
           throw new Error('Non-JSON response');
         }
-        return (await res.json()) as SiteDataResponse;
-      })
-      .then((data: SiteDataResponse) => {
+        const data = (await res.json()) as SiteDataResponse;
         if (!active) return;
         if (data?.config) {
           configRef.current = data.config;
           setConfig(data.config);
         }
-        if (Array.isArray(data?.reviews)) setReviews(data.reviews);
-      })
-      .catch(() => {
+        if (cloudReviews.length > 0) {
+          setReviews(cloudReviews);
+        } else if (Array.isArray(data?.reviews)) {
+          setReviews(data.reviews);
+        }
+      } catch {
         if (!active) return;
         try {
           const localCfg = localStorage.getItem('pink_lace_static_config');
@@ -124,31 +209,39 @@ export default function App() {
             configRef.current = parsed;
             setConfig(parsed);
           }
-          if (localRev) {
+          if (cloudReviews.length > 0) {
+            setReviews(cloudReviews);
+          } else if (localRev) {
             setReviews(JSON.parse(localRev) as ReviewItem[]);
           }
         } catch {
-          // Fallback to default config if offline
+          if (cloudReviews.length > 0) {
+            setReviews(cloudReviews);
+          }
         }
-      })
-      .finally(() => {
-        if (active) setLoading(false);
-      });
+      }
+    }
+
+    void bootstrap().finally(() => {
+      if (active) setLoading(false);
+    });
     return () => {
       active = false;
     };
   }, []);
 
-  // Apply custom font dynamically
+  // Apply custom font dynamically (tracks live preview config too)
   useEffect(() => {
     const existingStyle = document.getElementById('custom-shop-font-style');
     if (existingStyle) existingStyle.remove();
     const existingLink = document.getElementById('custom-shop-font-link');
     if (existingLink) existingLink.remove();
 
-    const { family, sourceUrl } = config.font;
+    const { family } = displayConfig.font;
+    const sourceUrl = resolvedFontSourceUrl;
     if (sourceUrl) {
       if (
+        sourceUrl.startsWith('blob:') ||
         sourceUrl.startsWith('/uploads/') ||
         sourceUrl.startsWith('./uploads/') ||
         sourceUrl.startsWith('data:')
@@ -180,7 +273,7 @@ export default function App() {
     } else {
       document.documentElement.style.removeProperty('--custom-font-family');
     }
-  }, [config.font]);
+  }, [displayConfig.font.family, resolvedFontSourceUrl]);
 
   const flushConfigToServer = useCallback(
     async (pin: string): Promise<boolean> => {
@@ -195,6 +288,29 @@ export default function App() {
           do {
             saveDirtyRef.current = false;
             const payload = configRef.current;
+
+            const currentOwner = auth.currentUser;
+            const hasCloudOwner = Boolean(
+              currentOwner?.emailVerified && currentOwner.email === OWNER_ADMIN_EMAIL,
+            );
+
+            if (hasCloudOwner) {
+              try {
+                const syncedConfig = await saveCloudSiteData(payload, lastCloudConfigRef.current);
+                lastCloudConfigRef.current = syncedConfig;
+                if (!saveDirtyRef.current && JSON.stringify(syncedConfig) !== JSON.stringify(payload)) {
+                  configRef.current = syncedConfig;
+                  setConfig(syncedConfig);
+                }
+                lastOk = true;
+                showFeedback('บันทึกถาวรแล้ว');
+              } catch {
+                lastOk = false;
+                showFeedback('บันทึกถาวรไม่สำเร็จ กรุณาลองอีกครั้ง');
+              }
+            }
+
+            // Best-effort secondary mirror to local Express server / browser cache
             try {
               const res = await fetch('/api/site', {
                 method: 'PUT',
@@ -203,21 +319,14 @@ export default function App() {
                   'Content-Type': 'application/json',
                   'x-admin-pin': pin,
                 },
-                body: JSON.stringify(payload),
+                body: JSON.stringify(lastCloudConfigRef.current || payload),
               });
-              const ct = res.headers.get('content-type') || '';
-              if (res.ok && ct.includes('application/json')) {
-                lastOk = true;
-                showFeedback('บันทึกแล้ว');
-              } else if (res.status === 401 || res.status === 413 || res.status >= 500) {
-                lastOk = false;
-                showFeedback('บันทึกไม่สำเร็จ');
-              } else {
-                try {
-                  localStorage.setItem('pink_lace_static_config', JSON.stringify(payload));
+              if (!hasCloudOwner) {
+                const ct = res.headers.get('content-type') || '';
+                if (res.ok && ct.includes('application/json')) {
                   lastOk = true;
-                  showFeedback('บันทึกในเครื่องแล้ว');
-                } catch {
+                  showFeedback('บันทึกแล้ว (เชื่อมต่อ Google เพื่อบันทึกถาวร)');
+                } else if (res.status === 401 || res.status === 413 || res.status >= 500) {
                   lastOk = false;
                   showFeedback('บันทึกไม่สำเร็จ');
                 }
@@ -225,11 +334,15 @@ export default function App() {
             } catch {
               try {
                 localStorage.setItem('pink_lace_static_config', JSON.stringify(payload));
-                lastOk = true;
-                showFeedback('บันทึกในเครื่องแล้ว');
+                if (!hasCloudOwner) {
+                  lastOk = true;
+                  showFeedback('บันทึกในเครื่องแล้ว');
+                }
               } catch {
-                lastOk = false;
-                showFeedback('บันทึกไม่สำเร็จ');
+                if (!hasCloudOwner) {
+                  lastOk = false;
+                  showFeedback('บันทึกไม่สำเร็จ');
+                }
               }
             }
           } while (saveDirtyRef.current);
@@ -246,12 +359,43 @@ export default function App() {
     [showFeedback],
   );
 
-  const handleSaveConfig = useCallback(
-    async (updater: (prev: SiteConfig) => SiteConfig): Promise<boolean> => {
+  const handleUpdateDraft = useCallback((updater: (prev: SiteConfig) => SiteConfig) => {
+    const base = draftRef.current ?? configRef.current;
+    const next = updater(base);
+    draftRef.current = next;
+    setDraftConfig(next);
+  }, []);
+
+  const handleRestoreDraft = useCallback((snapshot: SiteConfig) => {
+    if (JSON.stringify(snapshot) === JSON.stringify(configRef.current)) {
+      draftRef.current = null;
+      setDraftConfig(null);
+    } else {
+      draftRef.current = snapshot;
+      setDraftConfig(snapshot);
+    }
+  }, []);
+
+  const handleDiscardDraft = useCallback(() => {
+    draftRef.current = null;
+    setDraftConfig(null);
+    setEditorTarget(null);
+    setMinimizedTarget(null);
+    setIsPreviewMode(false);
+    showFeedback('ยกเลิกตัวอย่างแล้ว กลับเป็นค่าที่บันทึกไว้');
+  }, [showFeedback]);
+
+  const handleCommitConfig = useCallback(
+    async (updater?: (prev: SiteConfig) => SiteConfig): Promise<boolean> => {
       if (!adminPin) return false;
-      const next = updater(configRef.current);
+      const base = draftRef.current ?? configRef.current;
+      const next = updater ? updater(base) : base;
       configRef.current = next;
       setConfig(next);
+      draftRef.current = null;
+      setDraftConfig(null);
+      setIsPreviewMode(false);
+      setMinimizedTarget(null);
       try {
         if ((window as unknown as { __EXPORTED_SITE_DATA__?: SiteDataResponse }).__EXPORTED_SITE_DATA__) {
           localStorage.setItem('pink_lace_static_config', JSON.stringify(next));
@@ -264,43 +408,107 @@ export default function App() {
     [adminPin, flushConfigToServer],
   );
 
+  const handleSaveColor = useCallback(
+    async (hex: string): Promise<void> => {
+      if (!adminPin) return;
+      const normalized = hex.trim().toUpperCase();
+      if (!/^#[0-9A-F]{6}$/.test(normalized)) return;
+
+      const appendColor = (list: string[] | undefined) => {
+        const current = Array.isArray(list) ? list : [];
+        if (current.some((c) => c.toUpperCase() === normalized)) return current;
+        return [normalized, ...current].slice(0, 40);
+      };
+
+      const nextSaved: SiteConfig = {
+        ...configRef.current,
+        savedColors: appendColor(configRef.current.savedColors),
+      };
+      configRef.current = nextSaved;
+      setConfig(nextSaved);
+
+      if (draftRef.current) {
+        const nextDraft: SiteConfig = {
+          ...draftRef.current,
+          savedColors: appendColor(draftRef.current.savedColors),
+        };
+        draftRef.current = nextDraft;
+        setDraftConfig(nextDraft);
+      }
+
+      try {
+        if ((window as unknown as { __EXPORTED_SITE_DATA__?: SiteDataResponse }).__EXPORTED_SITE_DATA__) {
+          localStorage.setItem('pink_lace_static_config', JSON.stringify(nextSaved));
+        }
+      } catch {
+        // Ignore storage error
+      }
+      await flushConfigToServer(adminPin);
+    },
+    [adminPin, flushConfigToServer],
+  );
+
+  const handleDeleteSavedColor = useCallback(
+    async (hex: string): Promise<void> => {
+      if (!adminPin) return;
+      const normalized = hex.trim().toUpperCase();
+
+      const removeColor = (list: string[] | undefined) =>
+        (Array.isArray(list) ? list : []).filter((c) => c.toUpperCase() !== normalized);
+
+      const nextSaved: SiteConfig = {
+        ...configRef.current,
+        savedColors: removeColor(configRef.current.savedColors),
+      };
+      configRef.current = nextSaved;
+      setConfig(nextSaved);
+
+      if (draftRef.current) {
+        const nextDraft: SiteConfig = {
+          ...draftRef.current,
+          savedColors: removeColor(draftRef.current.savedColors),
+        };
+        draftRef.current = nextDraft;
+        setDraftConfig(nextDraft);
+      }
+
+      try {
+        if ((window as unknown as { __EXPORTED_SITE_DATA__?: SiteDataResponse }).__EXPORTED_SITE_DATA__) {
+          localStorage.setItem('pink_lace_static_config', JSON.stringify(nextSaved));
+        }
+      } catch {
+        // Ignore storage error
+      }
+      await flushConfigToServer(adminPin);
+    },
+    [adminPin, flushConfigToServer],
+  );
+
   const handleDeleteReview = useCallback(
     async (reviewId: string) => {
       if (!adminPin) return;
+      const currentOwner = auth.currentUser;
+      const ownerReady =
+        currentOwner?.emailVerified && currentOwner.email === OWNER_ADMIN_EMAIL
+          ? currentOwner
+          : await handleConnectGoogle();
+      if (!ownerReady) return;
+
       const nextLocal = reviews.filter((item) => item.id !== reviewId);
       try {
-        const res = await fetch(`/api/reviews/${encodeURIComponent(reviewId)}`, {
+        await deleteCloudReview(reviewId);
+        setReviews(nextLocal);
+        setConfirmDeleteReviewId(null);
+        showFeedback('ลบรีวิวถาวรแล้ว');
+        void fetch(`/api/reviews/${encodeURIComponent(reviewId)}`, {
           method: 'DELETE',
           headers: { 'x-admin-pin': adminPin },
-        });
-        if (res.ok && (res.headers.get('content-type') || '').includes('application/json')) {
-          const data = (await res.json()) as { reviews?: ReviewItem[] };
-          if (Array.isArray(data.reviews)) {
-            setReviews(data.reviews);
-          } else {
-            setReviews(nextLocal);
-          }
-          setConfirmDeleteReviewId(null);
-          setSaveFeedback('ลบรีวิวแล้ว');
-          window.setTimeout(() => setSaveFeedback(''), 1800);
-          return;
-        }
+        }).catch(() => {});
       } catch {
-        // Fallback to local state in static export
+        showFeedback('ลบรีวิวไม่สำเร็จ กรุณาลองใหม่');
       }
-      setReviews(nextLocal);
-      try {
-        if ((window as unknown as { __EXPORTED_SITE_DATA__?: SiteDataResponse }).__EXPORTED_SITE_DATA__) {
-          localStorage.setItem('pink_lace_static_reviews', JSON.stringify(nextLocal));
-        }
-      } catch {
-        // Ignore
-      }
-      setConfirmDeleteReviewId(null);
-      setSaveFeedback('ลบรีวิวแล้ว');
-      window.setTimeout(() => setSaveFeedback(''), 1800);
     },
-    [adminPin, reviews],
+    [adminPin, handleConnectGoogle, reviews, showFeedback],
   );
 
   const handleExportZip = useCallback(async () => {
@@ -308,7 +516,15 @@ export default function App() {
     setExportingZip(true);
     try {
       const res = await fetch('/api/export-zip', {
-        headers: { 'x-admin-pin': adminPin },
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-admin-pin': adminPin,
+        },
+        body: JSON.stringify({
+          config: draftRef.current ?? configRef.current,
+          reviews,
+        }),
       });
       if (!res.ok) {
         throw new Error('Export failed');
@@ -322,15 +538,13 @@ export default function App() {
       anchor.click();
       anchor.remove();
       window.setTimeout(() => URL.revokeObjectURL(url), 3000);
-      setSaveFeedback('ดาวน์โหลดไฟล์ .zip แล้ว');
-      window.setTimeout(() => setSaveFeedback(''), 2200);
+      showFeedback('ดาวน์โหลดไฟล์ .zip แล้ว');
     } catch {
-      setSaveFeedback('ไม่สามารถสร้างไฟล์ .zip ได้');
-      window.setTimeout(() => setSaveFeedback(''), 2200);
+      showFeedback('ไม่สามารถสร้างไฟล์ .zip ได้');
     } finally {
       setExportingZip(false);
     }
-  }, [adminPin, exportingZip]);
+  }, [adminPin, exportingZip, reviews, showFeedback]);
 
   const averageHearts = useMemo(() => {
     if (reviews.length === 0) return '0.0';
@@ -339,10 +553,10 @@ export default function App() {
   }, [reviews]);
 
   const pageBackgroundStyle: React.CSSProperties = {
-    backgroundColor: config.pageBgColor || '#FFF7FA',
-    ...(config.pageBgImageUrl
+    backgroundColor: displayConfig.pageBgColor || '#FFF7FA',
+    ...(resolvedPageBgUrl
       ? {
-          backgroundImage: `url(${config.pageBgImageUrl})`,
+          backgroundImage: `url(${resolvedPageBgUrl})`,
           backgroundSize: 'cover',
           backgroundPosition: 'center',
           backgroundAttachment: 'fixed',
@@ -353,34 +567,120 @@ export default function App() {
         }),
   };
 
+  const commitFromBar = async () => {
+    if (savingDock) return;
+    setSavingDock(true);
+    try {
+      if (!isCloudOwner) {
+        const user = await handleConnectGoogle();
+        if (!user) return;
+      }
+      await handleCommitConfig();
+    } finally {
+      setSavingDock(false);
+    }
+  };
+
   return (
     <div
       className="relative min-h-screen w-full overflow-x-hidden transition-colors duration-300"
       style={pageBackgroundStyle}
     >
       {/* Continuous Falling Particle Effect */}
-      <FallingParticles settings={config.particles} />
+      <FallingParticles settings={displayConfig.particles} />
 
       {/* Continuous Background Music */}
-      <MusicPlayer music={config.music} />
+      <MusicPlayer music={displayConfig.music} />
 
-      {/* Admin Save Status */}
+      {/* Admin Live Preview & Save Control Bar */}
       {isAdmin && (
-        <div className="fixed top-4 left-4 z-30 flex items-center gap-2 rounded-full border border-pink-200 bg-white/90 px-3.5 py-1.5 text-xs font-semibold text-[#6D3B4E] shadow-sm backdrop-blur-md">
-          <span>โหมดแก้ไขหลังบ้าน</span>
-          {saveFeedback && (
-            <span className="inline-flex items-center gap-1 text-[#D65F8D]">
-              <Check className="h-3.5 w-3.5" />
-              {saveFeedback}
-            </span>
-          )}
+        <div className="fixed top-3 left-1/2 z-40 w-[calc(100%-1.5rem)] max-w-[540px] -translate-x-1/2">
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-pink-200 bg-white/95 px-3.5 py-2 text-xs font-semibold text-[#6D3B4E] shadow-md backdrop-blur-md">
+            <div className="flex min-w-0 items-center gap-2">
+              <span
+                className={`h-2.5 w-2.5 shrink-0 rounded-full ${
+                  hasUnsavedChanges ? 'bg-amber-400' : 'bg-[#EC8FB2]'
+                }`}
+              />
+              <span className="truncate">
+                {hasUnsavedChanges
+                  ? 'โหมดตัวอย่าง · ยังไม่ได้บันทึกจริง'
+                  : isPreviewMode
+                    ? 'กำลังดูตัวอย่างหน้าเว็บแบบลูกค้า'
+                    : 'โหมดแก้ไขหลังบ้าน'}
+              </span>
+              {saveFeedback && (
+                <span className="inline-flex items-center gap-1 text-[#D65F8D]">
+                  <Check className="h-3.5 w-3.5 shrink-0" />
+                  {saveFeedback}
+                </span>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  if (isPreviewMode) {
+                    setIsPreviewMode(false);
+                    if (minimizedTarget) {
+                      setEditorTarget(minimizedTarget);
+                      setMinimizedTarget(null);
+                    }
+                  } else {
+                    setIsPreviewMode(true);
+                  }
+                }}
+                className="inline-flex min-h-[36px] items-center gap-1 rounded-xl border border-pink-200 bg-[#FFF8FA] px-2.5 text-[11px] font-semibold whitespace-nowrap text-[#6D3B4E] hover:bg-pink-50"
+              >
+                {isPreviewMode ? (
+                  <>
+                    <Pencil className="h-3.5 w-3.5 text-[#DF749D]" />
+                    <span>{minimizedTarget ? 'กลับไปแก้ไขต่อ' : 'กลับโหมดแก้ไข'}</span>
+                  </>
+                ) : (
+                  <>
+                    <Eye className="h-3.5 w-3.5 text-[#DF749D]" />
+                    <span>ดูแบบลูกค้า</span>
+                  </>
+                )}
+              </button>
+
+              {hasUnsavedChanges && (
+                <>
+                  <button
+                    type="button"
+                    disabled={savingDock}
+                    onClick={handleDiscardDraft}
+                    className="inline-flex min-h-[36px] items-center gap-1 rounded-xl border border-pink-200 bg-white px-2.5 text-[11px] font-semibold whitespace-nowrap text-[#8D5F71] hover:bg-rose-50 hover:text-rose-500 disabled:opacity-60"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" />
+                    <span>ยกเลิก</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={savingDock}
+                    onClick={() => void commitFromBar()}
+                    className="inline-flex min-h-[36px] items-center gap-1 rounded-xl bg-[#EC8FB2] px-3 text-[11px] font-semibold whitespace-nowrap text-white shadow-2xs hover:bg-[#E27CA3] disabled:opacity-60"
+                  >
+                    <Save className="h-3.5 w-3.5" />
+                    <span>{savingDock ? 'กำลังบันทึก...' : 'บันทึกจริง'}</span>
+                  </button>
+                </>
+              )}
+            </div>
+          </div>
         </div>
       )}
 
       {/* Main Content Stack */}
-      <main className="relative z-10 mx-auto flex w-full max-w-[560px] flex-col gap-5 px-4 pt-8 pb-16 sm:px-6 sm:pt-12">
+      <main
+        className={`relative z-10 mx-auto flex w-full max-w-[560px] flex-col gap-5 px-4 pb-16 sm:px-6 ${
+          isAdmin ? 'pt-20 sm:pt-22' : 'pt-8 sm:pt-12'
+        }`}
+      >
         {/* Admin Background Quick Pencil */}
-        {isAdmin && (
+        {showAdminControls && (
           <div className="flex justify-end">
             <button
               type="button"
@@ -395,8 +695,8 @@ export default function App() {
 
         {/* BLOCK 1: Cover + Circular Profile + PNG Frame + Shop Name + Bio 1 */}
         <LaceBlock
-          styleConfig={config.blockStyles.block1}
-          isAdmin={isAdmin}
+          styleConfig={displayConfig.blockStyles.block1}
+          isAdmin={showAdminControls}
           onEditStyle={() =>
             setEditorTarget({
               kind: 'blockStyle',
@@ -410,15 +710,15 @@ export default function App() {
           <div
             className="relative h-40 w-full overflow-hidden sm:h-48"
             style={{
-              borderTopLeftRadius: `${Math.max(0, config.blockStyles.block1.borderRadius - 2)}px`,
-              borderTopRightRadius: `${Math.max(0, config.blockStyles.block1.borderRadius - 2)}px`,
+              borderTopLeftRadius: `${Math.max(0, displayConfig.blockStyles.block1.borderRadius - 2)}px`,
+              borderTopRightRadius: `${Math.max(0, displayConfig.blockStyles.block1.borderRadius - 2)}px`,
               background:
                 'linear-gradient(180deg, #FFE6F0 0%, #FFF4F8 100%)',
             }}
           >
-            {config.coverImageUrl ? (
-              <img
-                src={config.coverImageUrl}
+            {displayConfig.coverImageUrl ? (
+              <CloudImage
+                src={displayConfig.coverImageUrl}
                 alt="ภาพปกหน้าร้าน"
                 referrerPolicy="no-referrer"
                 className="h-full w-full object-cover"
@@ -426,13 +726,13 @@ export default function App() {
             ) : (
               <div className="flex h-full w-full flex-col items-center justify-center gap-1 text-[#C68EA3]">
                 <ImageIcon className="h-6 w-6 opacity-60" />
-                {isAdmin && (
+                {showAdminControls && (
                   <span className="text-xs font-medium">แตะดินสอเพื่อใส่รูปปก / GIF</span>
                 )}
               </div>
             )}
 
-            {isAdmin && (
+            {showAdminControls && (
               <button
                 type="button"
                 onClick={() => setEditorTarget({ kind: 'cover' })}
@@ -455,35 +755,35 @@ export default function App() {
               />
               {/* Circular Profile */}
               <div className="relative h-28 w-28 overflow-hidden rounded-full border-4 border-white bg-[#FFF2F7] shadow-[0_8px_24px_rgba(232,144,180,0.35)] ring-1 ring-pink-200/70">
-                {config.profileImageUrl ? (
-                  <img
-                    src={config.profileImageUrl}
-                    alt={config.shopName || 'โปรไฟล์ร้าน'}
+                {displayConfig.profileImageUrl ? (
+                  <CloudImage
+                    src={displayConfig.profileImageUrl}
+                    alt={displayConfig.shopName || 'โปรไฟล์ร้าน'}
                     referrerPolicy="no-referrer"
                     className="h-full w-full object-cover"
                   />
                 ) : (
                   <div className="flex h-full w-full items-center justify-center text-xs font-medium text-[#BD839A]">
-                    {isAdmin ? 'ใส่รูป' : '♡'}
+                    {showAdminControls ? 'ใส่รูป' : '♡'}
                   </div>
                 )}
               </div>
 
               {/* Optional PNG / GIF Frame Overlay */}
-              {config.frameImageUrl && (
-                <img
-                  src={config.frameImageUrl}
+              {displayConfig.frameImageUrl && (
+                <CloudImage
+                  src={displayConfig.frameImageUrl}
                   alt="กรอบโปรไฟล์"
                   referrerPolicy="no-referrer"
                   className="pointer-events-none absolute h-36 w-36 max-w-none object-contain"
                   style={{
-                    transform: `translate(${config.frameTransform.x}px, ${config.frameTransform.y}px) rotate(${config.frameTransform.rotation}deg) scale(${config.frameTransform.scale})`,
+                    transform: `translate(${displayConfig.frameTransform.x}px, ${displayConfig.frameTransform.y}px) rotate(${displayConfig.frameTransform.rotation}deg) scale(${displayConfig.frameTransform.scale})`,
                   }}
                 />
               )}
 
               {/* Admin Profile & Frame Pencil Buttons */}
-              {isAdmin && (
+              {showAdminControls && (
                 <>
                   <button
                     type="button"
@@ -510,7 +810,7 @@ export default function App() {
 
             {/* Shop Name + Bio 1 */}
             <div className="relative mt-4 w-full text-center">
-              {isAdmin && (
+              {showAdminControls && (
                 <button
                   type="button"
                   onClick={() => setEditorTarget({ kind: 'shopText' })}
@@ -523,7 +823,7 @@ export default function App() {
               )}
 
               <h1 className="text-balance text-xl font-bold tracking-tight sm:text-2xl">
-                {config.shopName}
+                {displayConfig.shopName}
               </h1>
               <div
                 aria-hidden="true"
@@ -534,7 +834,7 @@ export default function App() {
                 <span className="h-px w-8 bg-pink-200/80" />
               </div>
               <p className="mx-auto mt-2 max-w-[44ch] whitespace-pre-line text-sm leading-relaxed opacity-85">
-                {config.bio1}
+                {displayConfig.bio1}
               </p>
             </div>
           </div>
@@ -543,8 +843,8 @@ export default function App() {
         {/* BLOCK 2: Secondary Bio (Dashed Border Only, No Lace) */}
         <LaceBlock
           variant="dashed"
-          styleConfig={config.blockStyles.block2}
-          isAdmin={isAdmin}
+          styleConfig={displayConfig.blockStyles.block2}
+          isAdmin={showAdminControls}
           onEditStyle={() =>
             setEditorTarget({
               kind: 'blockStyle',
@@ -554,7 +854,7 @@ export default function App() {
           }
           innerClassName="px-5 py-4 text-center"
         >
-          {isAdmin && (
+          {showAdminControls && (
             <button
               type="button"
               onClick={() => setEditorTarget({ kind: 'bio2Text' })}
@@ -565,13 +865,13 @@ export default function App() {
               แก้ไขข้อความ
             </button>
           )}
-          <p className="whitespace-pre-line text-sm leading-relaxed">{config.bio2}</p>
+          <p className="whitespace-pre-line text-sm leading-relaxed">{displayConfig.bio2}</p>
         </LaceBlock>
 
         {/* BLOCK 3: Horizontal Bar with White Frame ("คอนแทค / เครดิต") */}
         <LaceBlock
-          styleConfig={config.blockStyles.block3}
-          isAdmin={isAdmin}
+          styleConfig={displayConfig.blockStyles.block3}
+          isAdmin={showAdminControls}
           onEditStyle={() =>
             setEditorTarget({
               kind: 'blockStyle',
@@ -634,8 +934,8 @@ export default function App() {
             >
               {/* Block 4 (Contact): Medium Rectangular Block with "♡ contact" + 2 Contact Link Blocks inside */}
               <LaceBlock
-                styleConfig={config.blockStyles.contactMain}
-                isAdmin={isAdmin}
+                styleConfig={displayConfig.blockStyles.contactMain}
+                isAdmin={showAdminControls}
                 onEditStyle={() =>
                   setEditorTarget({
                     kind: 'blockStyle',
@@ -647,8 +947,8 @@ export default function App() {
               >
                 <div className="flex flex-col items-center text-center">
                   <div className="flex items-center gap-2">
-                    <h2 className="text-base font-bold tracking-wide">{config.contactTitle}</h2>
-                    {isAdmin && (
+                    <h2 className="text-base font-bold tracking-wide">{displayConfig.contactTitle}</h2>
+                    {showAdminControls && (
                       <button
                         type="button"
                         onClick={() => setEditorTarget({ kind: 'contactMainText' })}
@@ -660,9 +960,9 @@ export default function App() {
                     )}
                   </div>
 
-                  {config.contactNote && (
+                  {displayConfig.contactNote && (
                     <p className="mt-2 whitespace-pre-line text-center text-sm leading-relaxed opacity-85">
-                      {config.contactNote}
+                      {displayConfig.contactNote}
                     </p>
                   )}
                 </div>
@@ -675,7 +975,7 @@ export default function App() {
                     </p>
                   )}
 
-                  {config.contactLinks.map((link, index) => {
+                  {displayConfig.contactLinks.map((link, index) => {
                     const linkIdx = index as 0 | 1;
                     const href = normalizeExternalUrl(link.url);
                     return (
@@ -689,7 +989,7 @@ export default function App() {
                           borderRadius: `${link.style.borderRadius}px`,
                         }}
                       >
-                        {isAdmin && (
+                        {showAdminControls && (
                           <button
                             type="button"
                             onClick={(e) => {
@@ -704,7 +1004,7 @@ export default function App() {
                           </button>
                         )}
 
-                        {href && !isAdmin ? (
+                        {href && !showAdminControls ? (
                           <a
                             href={href}
                             target="_blank"
@@ -723,7 +1023,7 @@ export default function App() {
                           <button
                             type="button"
                             onClick={() => {
-                              if (isAdmin) {
+                              if (showAdminControls) {
                                 setEditorTarget({ kind: 'contactLink', index: linkIdx });
                                 return;
                               }
@@ -731,7 +1031,7 @@ export default function App() {
                               window.setTimeout(() => setLinkNotice(''), 2400);
                             }}
                             className={`flex min-h-[58px] w-full items-center justify-between gap-3 py-3 text-left transition-opacity hover:opacity-85 ${
-                              isAdmin ? 'pr-12 pl-4' : 'px-4'
+                              showAdminControls ? 'pr-12 pl-4' : 'px-4'
                             }`}
                           >
                             <div className="min-w-0">
@@ -754,10 +1054,10 @@ export default function App() {
                 <div className="mb-3 flex items-center justify-center gap-2.5 px-2">
                   <span aria-hidden="true" className="h-px w-10 bg-pink-200/80" />
                   <h2 className="text-center text-sm font-bold tracking-wider text-[#6D3B4E]">
-                    {config.contactFoldersTitle ?? 'all'}
+                    {displayConfig.contactFoldersTitle ?? 'all'}
                   </h2>
                   <span aria-hidden="true" className="h-px w-10 bg-pink-200/80" />
-                  {isAdmin && (
+                  {showAdminControls && (
                     <button
                       type="button"
                       onClick={() => setEditorTarget({ kind: 'contactFoldersTitle' })}
@@ -771,8 +1071,8 @@ export default function App() {
                 </div>
 
                 <LaceBlock
-                  styleConfig={config.blockStyles.contactFolders}
-                  isAdmin={isAdmin}
+                  styleConfig={displayConfig.blockStyles.contactFolders}
+                  isAdmin={showAdminControls}
                   onEditStyle={() =>
                     setEditorTarget({
                       kind: 'blockStyle',
@@ -782,14 +1082,14 @@ export default function App() {
                   }
                   innerClassName="min-h-[260px] px-4 py-5 sm:px-5"
                 >
-                  {(config.contactFolders || []).length === 0 && !isAdmin ? (
+                  {(displayConfig.contactFolders || []).length === 0 && !showAdminControls ? (
                     <div className="flex min-h-[210px] flex-col items-center justify-center gap-2 rounded-2xl border border-dashed border-pink-200/80 bg-[#FFF9FB] py-10 text-center text-xs opacity-75">
                       <FolderOpen className="h-6 w-6 text-[#DF87A8]" />
                       <span>ยังไม่มีโฟลเดอร์</span>
                     </div>
                   ) : (
                     <div className="grid grid-cols-2 gap-3.5 pt-1">
-                      {(config.contactFolders || []).map((folder) => {
+                      {(displayConfig.contactFolders || []).map((folder) => {
                         const previewSrc = folder.coverUrl || folder.photos?.[0]?.url || '';
                         return (
                           <div key={folder.id} className="relative flex flex-col">
@@ -800,7 +1100,7 @@ export default function App() {
                             >
                               <div className="relative aspect-square w-full overflow-hidden rounded-xl border border-pink-100/80 bg-[#FFF8FA]">
                                 {previewSrc ? (
-                                  <img
+                                  <CloudImage
                                     src={previewSrc}
                                     alt={folder.title}
                                     referrerPolicy="no-referrer"
@@ -822,7 +1122,7 @@ export default function App() {
                               </div>
                             </button>
 
-                            {isAdmin && (
+                            {showAdminControls && (
                               <button
                                 type="button"
                                 onClick={(e) => {
@@ -840,7 +1140,7 @@ export default function App() {
                         );
                       })}
 
-                      {isAdmin && (
+                      {showAdminControls && (
                         <button
                           type="button"
                           onClick={() => setEditorTarget({ kind: 'contactFolder', folderId: 'new' })}
@@ -871,8 +1171,8 @@ export default function App() {
             >
               {/* Block 4 (Credit): Heart Rating Average + Total Review Count + Editable Bio */}
               <LaceBlock
-                styleConfig={config.blockStyles.creditSummary}
-                isAdmin={isAdmin}
+                styleConfig={displayConfig.blockStyles.creditSummary}
+                isAdmin={showAdminControls}
                 onEditStyle={() =>
                   setEditorTarget({
                     kind: 'blockStyle',
@@ -903,7 +1203,7 @@ export default function App() {
                 </div>
 
                 <div className="mt-3 border-t border-pink-100/80 pt-3">
-                  {isAdmin && (
+                  {showAdminControls && (
                     <button
                       type="button"
                       onClick={() => setEditorTarget({ kind: 'creditBioText' })}
@@ -914,15 +1214,15 @@ export default function App() {
                     </button>
                   )}
                   <p className="whitespace-pre-line text-sm leading-relaxed opacity-85">
-                    {config.creditBio}
+                    {displayConfig.creditBio}
                   </p>
                 </div>
               </LaceBlock>
 
               {/* Block 5 (Credit): Write Review Button ("เขียนรีวิว") */}
               <LaceBlock
-                styleConfig={config.blockStyles.creditButton}
-                isAdmin={isAdmin}
+                styleConfig={displayConfig.blockStyles.creditButton}
+                isAdmin={showAdminControls}
                 onEditStyle={() =>
                   setEditorTarget({
                     kind: 'blockStyle',
@@ -939,9 +1239,9 @@ export default function App() {
                     className="flex min-h-[52px] w-full items-center justify-center gap-2 px-5 py-3 text-sm font-bold transition-transform active:scale-[0.99]"
                   >
                     <Heart className="h-4 w-4 fill-[#F08CAE] text-[#E6739B]" />
-                    <span>{config.writeReviewLabel || 'เขียนรีวิว'}</span>
+                    <span>{displayConfig.writeReviewLabel || 'เขียนรีวิว'}</span>
                   </button>
-                  {isAdmin && (
+                  {showAdminControls && (
                     <button
                       type="button"
                       onClick={() => setEditorTarget({ kind: 'writeReviewText' })}
@@ -956,8 +1256,8 @@ export default function App() {
 
               {/* Block 5.5 (Credit): IG-Style Highlights */}
               <LaceBlock
-                styleConfig={config.blockStyles.creditHighlights}
-                isAdmin={isAdmin}
+                styleConfig={displayConfig.blockStyles.creditHighlights}
+                isAdmin={showAdminControls}
                 onEditStyle={() =>
                   setEditorTarget({
                     kind: 'blockStyle',
@@ -969,18 +1269,18 @@ export default function App() {
               >
                 <div className="mb-2.5 flex items-center justify-between px-1">
                   <span className="text-xs font-bold tracking-wide opacity-80">ไฮไลท์</span>
-                  {isAdmin && (
+                  {showAdminControls && (
                     <span className="text-[11px] opacity-65">แตะรูปเพื่อดู หรือกดดินสอเพื่อแก้ไข</span>
                   )}
                 </div>
 
-                {(config.highlights || []).length === 0 && !isAdmin ? (
+                {(displayConfig.highlights || []).length === 0 && !showAdminControls ? (
                   <div className="rounded-2xl border border-dashed border-pink-200/80 bg-[#FFF9FB] py-5 text-center text-xs opacity-70">
                     ยังไม่มีไฮไลท์
                   </div>
                 ) : (
-                  <div className="lace-scroll flex items-start gap-3.5 overflow-x-auto px-1 pt-1 pb-1">
-                    {isAdmin && (
+                  <div className="lace-scroll flex items-start gap-3.5 overflow-x-auto px-2 pt-2.5 pb-1">
+                    {showAdminControls && (
                       <button
                         type="button"
                         onClick={() => setEditorTarget({ kind: 'highlight', highlightId: 'new' })}
@@ -995,24 +1295,24 @@ export default function App() {
                       </button>
                     )}
 
-                    {(config.highlights || []).map((hl) => (
+                    {(displayConfig.highlights || []).map((hl) => (
                       <div key={hl.id} className="relative flex shrink-0 flex-col items-center gap-1.5">
                         <button
                           type="button"
-                          onClick={() => setActiveHighlight(hl)}
+                          onClick={() => setActiveHighlightId(hl.id)}
                           className="group flex flex-col items-center gap-1.5 focus:outline-none"
                         >
                           <span className="flex h-16 w-16 items-center justify-center rounded-full bg-gradient-to-tr from-[#F5A8C7] via-[#FFE6F0] to-[#F296BC] p-[2.5px] shadow-xs transition-transform group-hover:scale-[1.03] group-active:scale-95">
                             <span className="flex h-full w-full items-center justify-center overflow-hidden rounded-full bg-white p-[2px]">
                               {hl.coverUrl ? (
-                                <img
+                                <CloudImage
                                   src={hl.coverUrl}
                                   alt={hl.title}
                                   referrerPolicy="no-referrer"
                                   className="h-full w-full rounded-full object-cover"
                                 />
                               ) : hl.images[0] ? (
-                                <img
+                                <CloudImage
                                   src={hl.images[0]}
                                   alt={hl.title}
                                   referrerPolicy="no-referrer"
@@ -1030,7 +1330,7 @@ export default function App() {
                           </span>
                         </button>
 
-                        {isAdmin && (
+                        {showAdminControls && (
                           <button
                             type="button"
                             onClick={(e) => {
@@ -1052,8 +1352,8 @@ export default function App() {
 
               {/* Block 6 (Credit): Scrollable All Credits — Cannot Be Deleted */}
               <LaceBlock
-                styleConfig={config.blockStyles.creditList}
-                isAdmin={isAdmin}
+                styleConfig={displayConfig.blockStyles.creditList}
+                isAdmin={showAdminControls}
                 onEditStyle={() =>
                   setEditorTarget({
                     kind: 'blockStyle',
@@ -1072,7 +1372,7 @@ export default function App() {
                   <p className="py-8 text-center text-xs opacity-70">กำลังโหลดเครดิต...</p>
                 ) : reviews.length === 0 ? (
                   <div className="rounded-2xl border border-dashed border-pink-200/80 bg-[#FFF9FB] py-10 text-center text-xs opacity-75">
-                    ยังไม่มีเครดิต กดปุ่ม &ldquo;{config.writeReviewLabel || 'เขียนรีวิว'}&rdquo; เพื่อฝากรีวิวแรกได้เลย
+                    ยังไม่มีเครดิต กดปุ่ม &ldquo;{displayConfig.writeReviewLabel || 'เขียนรีวิว'}&rdquo; เพื่อฝากรีวิวแรกได้เลย
                   </div>
                 ) : (
                   <div className="lace-scroll max-h-[420px] space-y-3 overflow-y-auto pr-1">
@@ -1107,7 +1407,7 @@ export default function App() {
                               {item.dateLabel || formatCreditDate(item.createdAt)}
                             </time>
 
-                            {isAdmin && (
+                            {showAdminControls && (
                               confirmDeleteReviewId === item.id ? (
                                 <div className="flex items-center gap-1">
                                   <button
@@ -1150,7 +1450,7 @@ export default function App() {
                             onClick={() => setLightboxImage(item.photoUrl!)}
                             className="mt-2.5 block overflow-hidden rounded-xl border border-pink-100"
                           >
-                            <img
+                            <CloudImage
                               src={item.photoUrl}
                               alt={`รูปประกอบรีวิวจาก ${item.name}`}
                               referrerPolicy="no-referrer"
@@ -1171,6 +1471,36 @@ export default function App() {
         <footer className="mt-4 flex flex-col items-center gap-3 pb-4">
           {isAdmin ? (
             <div className="flex w-full flex-col items-center gap-2.5 rounded-3xl border border-pink-200 bg-white/95 p-3.5 shadow-md backdrop-blur-md">
+              <div className="flex w-full items-center justify-between gap-2 rounded-2xl border border-pink-100 bg-[#FFF8FA] px-3 py-2 text-xs">
+                <span className="inline-flex min-w-0 items-center gap-1.5 font-medium text-[#6D3B4E]">
+                  <Cloud className="h-3.5 w-3.5 shrink-0 text-[#DF749D]" />
+                  <span className="truncate">
+                    {isCloudOwner
+                      ? `บันทึกถาวรออนไลน์ (${firebaseUser?.email})`
+                      : firebaseUser
+                        ? `บัญชีไม่ตรง (${firebaseUser.email})`
+                        : 'ยังไม่ได้เชื่อมต่อ Google เพื่อบันทึกถาวร'}
+                  </span>
+                </span>
+                {isCloudOwner ? (
+                  <button
+                    type="button"
+                    onClick={() => void signOut(auth)}
+                    className="shrink-0 rounded-xl border border-pink-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-[#8D5F71] hover:bg-pink-50"
+                  >
+                    สลับบัญชี
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => void handleConnectGoogle()}
+                    className="shrink-0 rounded-xl bg-[#EC8FB2] px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-[#E27CA3]"
+                  >
+                    เชื่อมต่อ Google
+                  </button>
+                )}
+              </div>
+
               <div className="flex flex-wrap items-center justify-center gap-2">
                 <button
                   type="button"
@@ -1206,19 +1536,53 @@ export default function App() {
                 </button>
                 <button
                   type="button"
-                  disabled={savingDock}
-                  onClick={async () => {
-                    setSavingDock(true);
-                    try {
-                      await handleSaveConfig((prev) => ({ ...prev }));
-                    } finally {
-                      setSavingDock(false);
-                    }
+                  onClick={() => {
+                    setIsPreviewMode((prev) => {
+                      const next = !prev;
+                      if (!next && minimizedTarget) {
+                        setEditorTarget(minimizedTarget);
+                        setMinimizedTarget(null);
+                      }
+                      return next;
+                    });
                   }}
+                  className="inline-flex min-h-[44px] items-center gap-1.5 rounded-2xl border border-pink-200 bg-[#FFF8FA] px-3.5 text-xs font-semibold text-[#6D3B4E] hover:bg-[#FFEBF2]"
+                >
+                  {isPreviewMode ? (
+                    <>
+                      <EyeOff className="h-4 w-4 text-[#DF749D]" />
+                      ออกจากตัวอย่าง
+                    </>
+                  ) : (
+                    <>
+                      <Eye className="h-4 w-4 text-[#DF749D]" />
+                      ดูตัวอย่างหน้าเว็บ
+                    </>
+                  )}
+                </button>
+                {hasUnsavedChanges && (
+                  <button
+                    type="button"
+                    disabled={savingDock}
+                    onClick={handleDiscardDraft}
+                    className="inline-flex min-h-[44px] items-center gap-1.5 rounded-2xl border border-rose-200 bg-rose-50/70 px-3.5 text-xs font-semibold text-rose-500 hover:bg-rose-100 disabled:opacity-60"
+                  >
+                    <RotateCcw className="h-4 w-4" />
+                    ยกเลิกตัวอย่าง
+                  </button>
+                )}
+                <button
+                  type="button"
+                  disabled={savingDock}
+                  onClick={() => void commitFromBar()}
                   className="inline-flex min-h-[44px] items-center gap-1.5 rounded-2xl border border-pink-300 bg-[#EC8FB2] px-4 text-xs font-semibold text-white shadow-2xs hover:bg-[#E27CA3] disabled:opacity-60"
                 >
                   <Save className="h-4 w-4" />
-                  {savingDock ? 'กำลังบันทึก...' : 'บันทึกการแก้ไข'}
+                  {savingDock
+                    ? 'กำลังบันทึก...'
+                    : hasUnsavedChanges
+                      ? 'บันทึกจริง (มีตัวอย่างค้างอยู่)'
+                      : 'บันทึกการแก้ไขจริง'}
                 </button>
                 <button
                   type="button"
@@ -1235,6 +1599,10 @@ export default function App() {
                 onClick={() => {
                   setAdminPin(null);
                   setEditorTarget(null);
+                  setMinimizedTarget(null);
+                  setDraftConfig(null);
+                  draftRef.current = null;
+                  setIsPreviewMode(false);
                   setConfirmDeleteReviewId(null);
                 }}
                 className="inline-flex min-h-[40px] items-center gap-1.5 rounded-full border border-pink-200 px-4 text-xs font-semibold text-[#8D5F71] hover:bg-pink-50"
@@ -1272,20 +1640,34 @@ export default function App() {
 
       <AdminEditorModals
         target={editorTarget}
-        config={config}
+        config={displayConfig}
         adminPin={adminPin || ''}
-        onClose={() => setEditorTarget(null)}
-        onSaveConfig={handleSaveConfig}
+        firebaseUser={firebaseUser}
+        onConnectGoogle={handleConnectGoogle}
+        onClose={() => {
+          setEditorTarget(null);
+          setMinimizedTarget(null);
+        }}
+        onMinimizeForPreview={(resumeTarget) => {
+          setMinimizedTarget(resumeTarget);
+          setEditorTarget(null);
+          setIsPreviewMode(true);
+        }}
+        onUpdateDraft={handleUpdateDraft}
+        onRestoreDraft={handleRestoreDraft}
+        onCommitSave={handleCommitConfig}
+        onSaveColor={handleSaveColor}
+        onDeleteSavedColor={handleDeleteSavedColor}
       />
 
       <HighlightViewerModal
-        highlight={activeHighlight}
-        onClose={() => setActiveHighlight(null)}
+        highlight={(displayConfig.highlights || []).find((h) => h.id === activeHighlightId) || null}
+        onClose={() => setActiveHighlightId(null)}
       />
 
       <FolderGalleryModal
-        folder={(config.contactFolders || []).find((f) => f.id === activeFolderId) || null}
-        isAdmin={isAdmin}
+        folder={(displayConfig.contactFolders || []).find((f) => f.id === activeFolderId) || null}
+        isAdmin={showAdminControls}
         onClose={() => setActiveFolderId(null)}
         onEditFolder={(folderId) => setEditorTarget({ kind: 'contactFolder', folderId })}
       />
@@ -1307,7 +1689,7 @@ export default function App() {
             >
               <X className="h-4 w-4" />
             </button>
-            <img
+            <CloudImage
               src={lightboxImage}
               alt="ภาพรีวิวขนาดเต็ม"
               referrerPolicy="no-referrer"

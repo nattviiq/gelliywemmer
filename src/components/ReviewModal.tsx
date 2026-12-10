@@ -1,24 +1,13 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Heart, ImagePlus, X } from 'lucide-react';
+import { compressReviewPhotoDataUrl } from '../services/cloudMedia.ts';
+import { createCloudReview } from '../services/firestoreStore.ts';
 import type { ReviewItem } from '../types.ts';
-import { formatCreditDate } from '../utils/dateFormat.ts';
 
 interface ReviewModalProps {
   open: boolean;
   onClose: () => void;
   onSubmitted: (reviews: ReviewItem[] | ((prev: ReviewItem[]) => ReviewItem[])) => void;
-}
-
-function fileToDataUrl(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === 'string') resolve(reader.result);
-      else reject(new Error('อ่านไฟล์ไม่สำเร็จ'));
-    };
-    reader.onerror = () => reject(new Error('อ่านไฟล์ไม่สำเร็จ'));
-    reader.readAsDataURL(file);
-  });
 }
 
 export function ReviewModal({ open, onClose, onSubmitted }: ReviewModalProps) {
@@ -51,30 +40,14 @@ export function ReviewModal({ open, onClose, onSubmitted }: ReviewModalProps) {
     setError('');
     setUploadingPhoto(true);
     try {
-      const res = await fetch('/api/upload-review-photo', {
-        method: 'POST',
-        headers: {
-          'Content-Type': file.type || 'application/octet-stream',
-          'x-file-name': encodeURIComponent(file.name),
-        },
-        body: file,
-      });
-      if (res.ok && (res.headers.get('content-type') || '').includes('application/json')) {
-        const data = (await res.json()) as { url?: string };
-        if (data.url) {
-          setPhotoUrl(data.url);
-          return;
-        }
+      const dataUrl = await compressReviewPhotoDataUrl(file);
+      if (dataUrl.length > 590000) {
+        setError('ไฟล์รูปมีขนาดใหญ่เกินไป กรุณาเลือกรูปขนาดเล็กลง');
+        return;
       }
-      const dataUrl = await fileToDataUrl(file);
       setPhotoUrl(dataUrl);
-    } catch {
-      try {
-        const dataUrl = await fileToDataUrl(file);
-        setPhotoUrl(dataUrl);
-      } catch (err) {
-        setError(err instanceof Error ? err.message : 'อัปโหลดรูปไม่สำเร็จ');
-      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'อัปโหลดรูปไม่สำเร็จ');
     } finally {
       setUploadingPhoto(false);
       e.target.value = '';
@@ -91,50 +64,23 @@ export function ReviewModal({ open, onClose, onSubmitted }: ReviewModalProps) {
     setSubmitting(true);
     setError('');
     try {
-      const res = await fetch('/api/reviews', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          hearts,
-          name: name.trim(),
-          review: review.trim(),
-          ...(photoUrl ? { photoUrl } : {}),
-        }),
+      const created = await createCloudReview({
+        hearts,
+        name: name.trim(),
+        review: review.trim(),
+        ...(photoUrl ? { photoUrl } : {}),
       });
-      if (res.ok && (res.headers.get('content-type') || '').includes('application/json')) {
-        const data = (await res.json()) as { reviews?: ReviewItem[] };
-        if (data.reviews) {
-          onSubmitted(data.reviews);
-          onClose();
-          return;
-        }
-      }
-    } catch {
-      // Static fallback below
+      onSubmitted((prev) => [created, ...prev]);
+      onClose();
+    } catch (err) {
+      setError(
+        err instanceof Error && !err.message.startsWith('{')
+          ? err.message
+          : 'บันทึกเครดิตไม่สำเร็จ กรุณาลองใหม่อีกครั้ง',
+      );
     } finally {
       setSubmitting(false);
     }
-
-    const now = new Date();
-    const localItem: ReviewItem = {
-      id: `${Date.now()}-${Math.random().toString(16).slice(2)}`,
-      name: name.trim(),
-      hearts,
-      review: review.trim(),
-      ...(photoUrl ? { photoUrl } : {}),
-      createdAt: now.toISOString(),
-      dateLabel: formatCreditDate(now),
-    };
-    onSubmitted((prev) => {
-      const next = [localItem, ...prev];
-      try {
-        localStorage.setItem('pink_lace_static_reviews', JSON.stringify(next));
-      } catch {
-        // Ignore quota error
-      }
-      return next;
-    });
-    onClose();
   };
 
   return (

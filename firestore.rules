@@ -1,0 +1,299 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isAdmin() {
+      return isSignedIn() && (
+        request.auth.token.email == 'nattanichaachi@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isValidBlockStyle(s) {
+      return s is map
+        && s.keys().hasAll(['bgColor', 'textColor', 'laceColor', 'borderRadius'])
+        && s.keys().hasOnly(['bgColor', 'textColor', 'laceColor', 'borderRadius'])
+        && s.bgColor is string && s.bgColor.size() <= 32
+        && s.textColor is string && s.textColor.size() <= 32
+        && s.laceColor is string && s.laceColor.size() <= 32
+        && (s.borderRadius is int || s.borderRadius is float)
+        && s.borderRadius >= 0 && s.borderRadius <= 60;
+    }
+
+    function isValidContactLink(link) {
+      return link is map
+        && link.keys().hasAll(['id', 'label', 'sublabel', 'url', 'style'])
+        && link.keys().hasOnly(['id', 'label', 'sublabel', 'url', 'style'])
+        && link.id is string && link.id.size() <= 64
+        && link.label is string && link.label.size() <= 120
+        && link.sublabel is string && link.sublabel.size() <= 200
+        && link.url is string && link.url.size() <= 2048
+        && isValidBlockStyle(link.style);
+    }
+
+    function isValidSiteConfig(data) {
+      return data.keys().hasAll([
+          'pageBgColor', 'pageBgImageUrl', 'shopName', 'bio1', 'bio2',
+          'profileImageUrl', 'coverImageUrl', 'frameImageUrl', 'frameTransform',
+        'contactTitle', 'contactNote', 'contactLinks', 'contactFoldersTitle',
+          'creditBio', 'writeReviewLabel', 'blockStyles', 'music', 'particles',
+          'font', 'savedColors', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'pageBgColor', 'pageBgImageUrl', 'shopName', 'bio1', 'bio2',
+          'profileImageUrl', 'coverImageUrl', 'frameImageUrl', 'frameTransform',
+          'contactTitle', 'contactNote', 'contactLinks', 'contactFoldersTitle',
+          'creditBio', 'writeReviewLabel', 'blockStyles', 'music', 'particles',
+          'font', 'savedColors', 'updatedAt'
+        ])
+        && data.pageBgColor is string && data.pageBgColor.size() <= 32
+        && data.pageBgImageUrl is string && data.pageBgImageUrl.size() <= 2048
+        && data.shopName is string && data.shopName.size() <= 120
+        && data.bio1 is string && data.bio1.size() <= 1000
+        && data.bio2 is string && data.bio2.size() <= 1000
+        && data.profileImageUrl is string && data.profileImageUrl.size() <= 2048
+        && data.coverImageUrl is string && data.coverImageUrl.size() <= 2048
+        && data.frameImageUrl is string && data.frameImageUrl.size() <= 2048
+        && data.frameTransform is map
+        && data.frameTransform.keys().hasAll(['x', 'y', 'scale', 'rotation'])
+        && data.frameTransform.keys().hasOnly(['x', 'y', 'scale', 'rotation'])
+        && (data.frameTransform.x is int || data.frameTransform.x is float)
+        && (data.frameTransform.y is int || data.frameTransform.y is float)
+        && (data.frameTransform.scale is int || data.frameTransform.scale is float)
+        && (data.frameTransform.rotation is int || data.frameTransform.rotation is float)
+        && data.contactTitle is string && data.contactTitle.size() <= 120
+        && data.contactNote is string && data.contactNote.size() <= 1000
+        && data.contactLinks is list && data.contactLinks.size() == 2
+        && isValidContactLink(data.contactLinks[0])
+        && isValidContactLink(data.contactLinks[1])
+        && data.contactFoldersTitle is string && data.contactFoldersTitle.size() <= 100
+        && data.creditBio is string && data.creditBio.size() <= 1000
+        && data.writeReviewLabel is string && data.writeReviewLabel.size() <= 100
+        && data.blockStyles is map
+        && data.blockStyles.keys().hasAll([
+          'block1', 'block2', 'block3', 'contactMain', 'contactFolders',
+          'creditSummary', 'creditHighlights', 'creditButton', 'creditList'
+        ])
+        && data.blockStyles.keys().hasOnly([
+          'block1', 'block2', 'block3', 'contactMain', 'contactFolders',
+          'creditSummary', 'creditHighlights', 'creditButton', 'creditList'
+        ])
+        && isValidBlockStyle(data.blockStyles.block1)
+        && isValidBlockStyle(data.blockStyles.block2)
+        && isValidBlockStyle(data.blockStyles.block3)
+        && isValidBlockStyle(data.blockStyles.contactMain)
+        && isValidBlockStyle(data.blockStyles.contactFolders)
+        && isValidBlockStyle(data.blockStyles.creditSummary)
+        && isValidBlockStyle(data.blockStyles.creditHighlights)
+        && isValidBlockStyle(data.blockStyles.creditButton)
+        && isValidBlockStyle(data.blockStyles.creditList)
+        && data.music is map
+        && data.music.keys().hasAll(['url', 'fileName', 'enabled', 'volume'])
+        && data.music.keys().hasOnly(['url', 'fileName', 'enabled', 'volume'])
+        && data.music.url is string && data.music.url.size() <= 2048
+        && data.music.fileName is string && data.music.fileName.size() <= 255
+        && data.music.enabled is bool
+        && (data.music.volume is int || data.music.volume is float)
+        && data.particles is map
+        && data.particles.keys().hasAll(['enabled', 'opacity', 'imageUrl', 'density'])
+        && data.particles.keys().hasOnly(['enabled', 'opacity', 'imageUrl', 'density'])
+        && data.particles.enabled is bool
+        && (data.particles.opacity is int || data.particles.opacity is float)
+        && data.particles.imageUrl is string && data.particles.imageUrl.size() <= 2048
+        && (data.particles.density is int || data.particles.density is float)
+        && data.font is map
+        && data.font.keys().hasAll(['family', 'sourceUrl', 'fileName'])
+        && data.font.keys().hasOnly(['family', 'sourceUrl', 'fileName'])
+        && data.font.family is string && data.font.family.size() <= 120
+        && data.font.sourceUrl is string && data.font.sourceUrl.size() <= 2048
+        && data.font.fileName is string && data.font.fileName.size() <= 255
+        && data.savedColors is list && data.savedColors.size() <= 40
+        && (data.savedColors.size() == 0 || (data.savedColors[0] is string && data.savedColors[0].size() <= 32))
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidFolder(data) {
+      return data.keys().hasAll(['id', 'title', 'coverUrl', 'sortOrder', 'isPublic', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'title', 'coverUrl', 'sortOrder', 'isPublic', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && data.title is string && data.title.size() <= 120
+        && data.coverUrl is string && data.coverUrl.size() <= 2048
+        && data.sortOrder is int && data.sortOrder >= 0 && data.sortOrder <= 100000
+        && data.isPublic is bool && data.isPublic == true
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidFolderPhoto(data) {
+      return data.keys().hasAll(['id', 'folderId', 'url', 'caption', 'sortOrder', 'isPublic', 'createdAt'])
+        && data.keys().hasOnly(['id', 'folderId', 'url', 'caption', 'sortOrder', 'isPublic', 'createdAt'])
+        && isValidId(data.id)
+        && isValidId(data.folderId)
+        && data.url is string && data.url.size() >= 1 && data.url.size() <= 2048
+        && data.caption is string && data.caption.size() <= 1000
+        && data.sortOrder is int && data.sortOrder >= 0 && data.sortOrder <= 100000
+        && data.isPublic is bool && data.isPublic == true
+        && data.createdAt is timestamp;
+    }
+
+    function isValidHighlight(data) {
+      return data.keys().hasAll(['id', 'title', 'coverUrl', 'images', 'sortOrder', 'isPublic', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'title', 'coverUrl', 'images', 'sortOrder', 'isPublic', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && data.title is string && data.title.size() <= 100
+        && data.coverUrl is string && data.coverUrl.size() <= 2048
+        && data.images is list && data.images.size() <= 50
+        && (data.images.size() == 0 || (data.images[0] is string && data.images[0].size() <= 2048))
+        && data.sortOrder is int && data.sortOrder >= 0 && data.sortOrder <= 100000
+        && data.isPublic is bool && data.isPublic == true
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidReview(data) {
+      return data.keys().hasAll(['id', 'name', 'hearts', 'review', 'dateLabel', 'isPublic', 'createdAt'])
+        && data.keys().hasOnly(['id', 'name', 'hearts', 'review', 'photoUrl', 'dateLabel', 'isPublic', 'createdAt'])
+        && isValidId(data.id)
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
+        && data.hearts is int && data.hearts >= 1 && data.hearts <= 5
+        && data.review is string && data.review.size() >= 1 && data.review.size() <= 1000
+        && (!('photoUrl' in data) || (data.photoUrl is string && data.photoUrl.size() <= 600000))
+        && data.dateLabel is string && data.dateLabel.size() <= 32
+        && data.isPublic is bool && data.isPublic == true
+        && data.createdAt is timestamp;
+    }
+
+    function isValidMediaFile(data) {
+      return data.keys().hasAll(['id', 'fileName', 'mimeType', 'totalChunks', 'byteLength', 'ownerUid', 'createdAt'])
+        && data.keys().hasOnly(['id', 'fileName', 'mimeType', 'totalChunks', 'byteLength', 'ownerUid', 'createdAt'])
+        && isValidId(data.id)
+        && data.fileName is string && data.fileName.size() <= 255
+        && data.mimeType is string && data.mimeType.size() <= 128
+        && data.totalChunks is int && data.totalChunks >= 1 && data.totalChunks <= 100
+        && data.byteLength is int && data.byteLength >= 1 && data.byteLength <= 35000000
+        && data.ownerUid is string && data.ownerUid.size() <= 128
+        && data.createdAt is timestamp;
+    }
+
+    function isValidMediaChunk(data) {
+      return data.keys().hasAll(['mediaId', 'index', 'data'])
+        && data.keys().hasOnly(['mediaId', 'index', 'data'])
+        && isValidId(data.mediaId)
+        && data.index is int && data.index >= 0 && data.index < 100
+        && data.data is string && data.data.size() >= 1 && data.data.size() <= 750000;
+    }
+
+    match /test/{docId} {
+      allow get: if docId == 'connection';
+    }
+
+    match /admins/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+      allow list, create, update, delete: if false;
+    }
+
+    match /site_config/{docId} {
+      allow get: if docId == 'main';
+      allow list: if false;
+      allow create: if isAdmin() && docId == 'main' && isValidSiteConfig(incoming()) && incoming().updatedAt == request.time;
+      allow update: if isAdmin() && docId == 'main' && isValidSiteConfig(incoming()) && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'pageBgColor', 'pageBgImageUrl', 'shopName', 'bio1', 'bio2',
+          'profileImageUrl', 'coverImageUrl', 'frameImageUrl', 'frameTransform',
+          'contactTitle', 'contactNote', 'contactLinks', 'contactFoldersTitle',
+          'creditBio', 'writeReviewLabel', 'blockStyles', 'music', 'particles',
+          'font', 'savedColors', 'updatedAt'
+        ]);
+      allow delete: if false;
+    }
+
+    match /folders/{folderId} {
+      allow get: if isValidId(folderId);
+      allow list: if existing().isPublic == true;
+      allow create: if isAdmin() && isValidId(folderId) && isValidFolder(incoming())
+        && incoming().id == folderId && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isValidId(folderId) && isValidFolder(incoming())
+        && incoming().id == existing().id && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'coverUrl', 'sortOrder', 'isPublic', 'updatedAt']);
+      allow delete: if isAdmin() && isValidId(folderId);
+
+      match /photos/{photoId} {
+        allow get: if isValidId(folderId) && isValidId(photoId);
+        allow list: if existing().isPublic == true;
+        allow create: if isAdmin() && isValidId(folderId) && isValidId(photoId)
+          && isValidFolderPhoto(incoming())
+          && incoming().id == photoId && incoming().folderId == folderId
+          && incoming().createdAt == request.time
+          && exists(/databases/$(database)/documents/folders/$(folderId));
+        allow update: if isAdmin() && isValidId(folderId) && isValidId(photoId)
+          && isValidFolderPhoto(incoming())
+          && incoming().id == existing().id && incoming().folderId == existing().folderId
+          && incoming().createdAt == existing().createdAt
+          && incoming().diff(existing()).affectedKeys().hasOnly(['url', 'caption', 'sortOrder', 'isPublic'])
+          && exists(/databases/$(database)/documents/folders/$(folderId));
+        allow delete: if isAdmin() && isValidId(folderId) && isValidId(photoId);
+      }
+    }
+
+    match /highlights/{highlightId} {
+      allow get: if isValidId(highlightId);
+      allow list: if existing().isPublic == true;
+      allow create: if isAdmin() && isValidId(highlightId) && isValidHighlight(incoming())
+        && incoming().id == highlightId && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isValidId(highlightId) && isValidHighlight(incoming())
+        && incoming().id == existing().id && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'coverUrl', 'images', 'sortOrder', 'isPublic', 'updatedAt']);
+      allow delete: if isAdmin() && isValidId(highlightId);
+    }
+
+    match /reviews/{reviewId} {
+      allow get: if isValidId(reviewId);
+      allow list: if existing().isPublic == true;
+      allow create: if isValidId(reviewId) && isValidReview(incoming())
+        && incoming().id == reviewId && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isAdmin() && isValidId(reviewId);
+    }
+
+    match /media_files/{mediaId} {
+      allow get: if isValidId(mediaId);
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(mediaId) && isValidMediaFile(incoming())
+        && incoming().id == mediaId && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if isAdmin() && isValidId(mediaId);
+
+      match /chunks/{chunkId} {
+        allow get: if isValidId(mediaId) && isValidId(chunkId);
+        allow list: if existing().mediaId == mediaId;
+        allow create: if isAdmin() && isValidId(mediaId) && isValidId(chunkId)
+          && isValidMediaChunk(incoming())
+          && incoming().mediaId == mediaId
+          && exists(/databases/$(database)/documents/media_files/$(mediaId));
+        allow update: if false;
+        allow delete: if isAdmin() && isValidId(mediaId) && isValidId(chunkId);
+      }
+    }
+  }
+}

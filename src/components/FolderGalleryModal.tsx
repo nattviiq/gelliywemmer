@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { ChevronLeft, ChevronRight, FolderOpen, Image as ImageIcon, Pencil, X } from 'lucide-react';
 import type { ContactFolder } from '../types.ts';
+import { CloudImage } from './CloudImage.tsx';
 
 interface FolderGalleryModalProps {
   folder: ContactFolder | null;
@@ -66,10 +67,9 @@ export function FolderGalleryModal({
           <div className="flex min-w-0 items-center gap-3">
             <div className="h-10 w-10 shrink-0 overflow-hidden rounded-xl border border-pink-200 bg-white">
               {folder.coverUrl ? (
-                <img
+                <CloudImage
                   src={folder.coverUrl}
                   alt={folder.title}
-                  referrerPolicy="no-referrer"
                   className="h-full w-full object-cover"
                 />
               ) : (
@@ -142,10 +142,9 @@ export function FolderGalleryModal({
                     onClick={() => setSelectedIndex(idx)}
                     className="group relative aspect-square w-full overflow-hidden rounded-2xl border border-pink-100 bg-[#FFF8FA] shadow-2xs focus:outline-none focus-visible:ring-2 focus-visible:ring-pink-300"
                   >
-                    <img
+                    <CloudImage
                       src={photo.url}
                       alt={photo.caption || `${folder.title} ${idx + 1}`}
-                      referrerPolicy="no-referrer"
                       className="h-full w-full object-cover transition-transform duration-200 group-hover:scale-[1.03]"
                     />
                   </button>
@@ -188,10 +187,9 @@ export function FolderGalleryModal({
             </div>
 
             <div className="relative aspect-square w-full overflow-hidden rounded-2xl border border-pink-100 bg-[#FFF8FA]">
-              <img
+              <CloudImage
                 src={activePhoto.url}
                 alt={activePhoto.caption || folder.title}
-                referrerPolicy="no-referrer"
                 className="h-full w-full object-cover"
               />
               {photos.length > 1 && (

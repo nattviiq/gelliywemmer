@@ -6,7 +6,6 @@ import zlib from 'node:zlib';
 import express from 'express';
 import { DEFAULT_SITE_CONFIG } from './src/defaultConfig.ts';
 import type { ReviewItem, SiteConfig } from './src/types.ts';
-import { formatCreditDate } from './src/utils/dateFormat.ts';
 
 const ADMIN_PIN = '2536';
 const PORT = Number(process.env.PORT) || 3000;
@@ -14,6 +13,23 @@ const ROOT_DIR = process.cwd();
 const DATA_DIR = path.join(ROOT_DIR, 'data');
 const UPLOADS_DIR = path.join(DATA_DIR, 'uploads');
 const STORE_PATH = path.join(DATA_DIR, 'store.json');
+
+function isValidAdminPin(pin: unknown): boolean {
+  if (typeof pin !== 'string') return false;
+  const a = Buffer.from(pin.trim(), 'utf8');
+  const b = Buffer.from(ADMIN_PIN, 'utf8');
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
+
+function safeDecodeFileName(raw: string | undefined, fallback: string): string {
+  if (!raw) return fallback;
+  try {
+    return decodeURIComponent(raw).replace(/[/\\]/g, '_').slice(0, 120) || fallback;
+  } catch {
+    return fallback;
+  }
+}
 
 interface StoreShape {
   config: SiteConfig;
@@ -99,6 +115,13 @@ function mergeConfig(base: SiteConfig, override?: Partial<SiteConfig>): SiteConf
     music: { ...base.music, ...(override.music ?? {}) },
     particles: { ...base.particles, ...(override.particles ?? {}) },
     font: { ...base.font, ...(override.font ?? {}) },
+    savedColors: Array.isArray(override.savedColors)
+      ? override.savedColors
+          .filter((c): c is string => typeof c === 'string')
+          .map((c) => c.trim().toUpperCase())
+          .filter((c) => /^#[0-9A-F]{6}$/.test(c))
+          .slice(0, 40)
+      : base.savedColors,
   };
 }
 
@@ -165,7 +188,7 @@ async function startServer(): Promise<void> {
 
   app.post('/api/verify-pin', express.json(), (req, res) => {
     const pin = typeof req.body?.pin === 'string' ? req.body.pin.trim() : '';
-    if (pin === ADMIN_PIN) {
+    if (isValidAdminPin(pin)) {
       res.json({ ok: true });
       return;
     }
@@ -173,9 +196,12 @@ async function startServer(): Promise<void> {
   });
 
   app.put('/api/site', express.json({ limit: '30mb' }), (req, res) => {
-    const pin = req.header('x-admin-pin');
-    if (pin !== ADMIN_PIN) {
+    if (!isValidAdminPin(req.header('x-admin-pin'))) {
       res.status(401).json({ error: 'Unauthorized' });
+      return;
+    }
+    if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body)) {
+      res.status(400).json({ error: 'Invalid payload' });
       return;
     }
     const store = readStore();
@@ -188,52 +214,8 @@ async function startServer(): Promise<void> {
     res.json(nextStore);
   });
 
-  app.post('/api/reviews', express.json({ limit: '1mb' }), (req, res) => {
-    const body = req.body as {
-      name?: unknown;
-      hearts?: unknown;
-      review?: unknown;
-      photoUrl?: unknown;
-    };
-
-    const name = typeof body.name === 'string' ? body.name.trim().slice(0, 80) : '';
-    const review = typeof body.review === 'string' ? body.review.trim().slice(0, 1000) : '';
-    const heartsRaw = typeof body.hearts === 'number' ? body.hearts : 5;
-    const hearts = Math.min(5, Math.max(1, Math.round(heartsRaw)));
-    const photoUrl =
-      typeof body.photoUrl === 'string' && body.photoUrl.startsWith('/uploads/')
-        ? body.photoUrl
-        : undefined;
-
-    if (!name || !review) {
-      res.status(400).json({ error: 'กรุณากรอกชื่อและข้อความรีวิว' });
-      return;
-    }
-
-    const now = new Date();
-    const item: ReviewItem = {
-      id: crypto.randomUUID(),
-      name,
-      hearts,
-      review,
-      ...(photoUrl ? { photoUrl } : {}),
-      createdAt: now.toISOString(),
-      dateLabel: formatCreditDate(now),
-    };
-
-    const store = readStore();
-    const updatedReviews = [item, ...store.reviews];
-    writeStore({
-      config: store.config,
-      reviews: updatedReviews,
-    });
-
-    res.status(201).json({ review: item, reviews: updatedReviews });
-  });
-
   app.delete('/api/reviews/:id', (req, res) => {
-    const pin = req.header('x-admin-pin');
-    if (pin !== ADMIN_PIN) {
+    if (!isValidAdminPin(req.header('x-admin-pin'))) {
       res.status(401).json({ error: 'Unauthorized' });
       return;
     }
@@ -251,8 +233,7 @@ async function startServer(): Promise<void> {
     '/api/upload',
     express.raw({ type: '*/*', limit: '30mb' }),
     (req, res) => {
-      const pin = req.header('x-admin-pin');
-      if (pin !== ADMIN_PIN) {
+      if (!isValidAdminPin(req.header('x-admin-pin'))) {
         res.status(401).json({ error: 'Unauthorized' });
         return;
       }
@@ -260,7 +241,7 @@ async function startServer(): Promise<void> {
         res.status(400).json({ error: 'Empty file' });
         return;
       }
-      const rawName = decodeURIComponent(req.header('x-file-name') || 'file');
+      const rawName = safeDecodeFileName(req.header('x-file-name'), 'file');
       const contentType = req.header('content-type') || '';
       const ext = sanitizeExtension(rawName, contentType);
       if (!ext) {
@@ -268,29 +249,6 @@ async function startServer(): Promise<void> {
         return;
       }
       const filename = `${Date.now()}-${crypto.randomBytes(6).toString('hex')}${ext}`;
-      const targetPath = path.join(UPLOADS_DIR, filename);
-      fs.writeFileSync(targetPath, req.body);
-      res.json({ url: `/uploads/${filename}`, fileName: rawName });
-    },
-  );
-
-  app.post(
-    '/api/upload-review-photo',
-    express.raw({ type: '*/*', limit: '10mb' }),
-    (req, res) => {
-      if (!Buffer.isBuffer(req.body) || req.body.length === 0) {
-        res.status(400).json({ error: 'Empty file' });
-        return;
-      }
-      const rawName = decodeURIComponent(req.header('x-file-name') || 'photo.png');
-      const contentType = req.header('content-type') || '';
-      const ext = sanitizeExtension(rawName, contentType);
-      const imageExts = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp']);
-      if (!ext || !imageExts.has(ext)) {
-        res.status(400).json({ error: 'รองรับเฉพาะไฟล์รูปภาพเท่านั้น' });
-        return;
-      }
-      const filename = `review-${Date.now()}-${crypto.randomBytes(6).toString('hex')}${ext}`;
       const targetPath = path.join(UPLOADS_DIR, filename);
       fs.writeFileSync(targetPath, req.body);
       res.json({ url: `/uploads/${filename}`, fileName: rawName });
@@ -394,9 +352,8 @@ async function startServer(): Promise<void> {
     return value;
   }
 
-  app.get('/api/export-zip', async (req, res) => {
-    const pin = req.header('x-admin-pin');
-    if (pin !== ADMIN_PIN) {
+  async function handleExportZipRoute(req: express.Request, res: express.Response) {
+    if (!isValidAdminPin(req.header('x-admin-pin'))) {
       res.status(401).json({ error: 'Unauthorized' });
       return;
     }
@@ -407,7 +364,15 @@ async function startServer(): Promise<void> {
       const { build } = await import('vite');
       await build({ logLevel: 'silent' });
 
-      const store = readStore();
+      const diskStore = readStore();
+      const bodyPayload = req.body as Partial<StoreShape> | undefined;
+      const store: StoreShape =
+        bodyPayload && typeof bodyPayload === 'object' && bodyPayload.config
+          ? {
+              config: mergeConfig(diskStore.config, bodyPayload.config),
+              reviews: Array.isArray(bodyPayload.reviews) ? bodyPayload.reviews : diskStore.reviews,
+            }
+          : diskStore;
       const exportedStore = rewriteUploadPaths(store);
       const safeJson = JSON.stringify(exportedStore).replace(/<\/script>/gi, '<\\/script>');
       let exportedHtml = fs.readFileSync(distHtmlPath, 'utf8');
@@ -518,6 +483,14 @@ async function startServer(): Promise<void> {
       console.error('Export zip failed:', err);
       res.status(500).json({ error: 'ไม่สามารถสร้างไฟล์ .zip ได้' });
     }
+  }
+
+  app.get('/api/export-zip', (req, res) => {
+    void handleExportZipRoute(req, res);
+  });
+
+  app.post('/api/export-zip', express.json({ limit: '30mb' }), (req, res) => {
+    void handleExportZipRoute(req, res);
   });
 
   app.get('/sitemap.xml', (req, res) => {

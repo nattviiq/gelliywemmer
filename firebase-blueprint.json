@@ -1,0 +1,168 @@
+{
+  "entities": {
+    "SiteConfigDoc": {
+      "title": "SiteConfigDoc",
+      "description": "Shop appearance, profile, bio, contact links, styles, music, particle, and font settings.",
+      "type": "object",
+      "properties": {
+        "pageBgColor": { "type": "string", "maxLength": 32 },
+        "pageBgImageUrl": { "type": "string", "maxLength": 2048 },
+        "shopName": { "type": "string", "maxLength": 120 },
+        "bio1": { "type": "string", "maxLength": 1000 },
+        "bio2": { "type": "string", "maxLength": 1000 },
+        "profileImageUrl": { "type": "string", "maxLength": 2048 },
+        "coverImageUrl": { "type": "string", "maxLength": 2048 },
+        "frameImageUrl": { "type": "string", "maxLength": 2048 },
+        "frameTransform": { "type": "object" },
+        "contactTitle": { "type": "string", "maxLength": 120 },
+        "contactNote": { "type": "string", "maxLength": 1000 },
+        "contactLinks": { "type": "array" },
+        "contactFoldersTitle": { "type": "string", "maxLength": 100 },
+        "creditBio": { "type": "string", "maxLength": 1000 },
+        "writeReviewLabel": { "type": "string", "maxLength": 100 },
+        "blockStyles": { "type": "object" },
+        "music": { "type": "object" },
+        "particles": { "type": "object" },
+        "font": { "type": "object" },
+        "savedColors": { "type": "array" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "pageBgColor",
+        "shopName",
+        "bio1",
+        "bio2",
+        "frameTransform",
+        "contactTitle",
+        "contactLinks",
+        "contactFoldersTitle",
+        "creditBio",
+        "writeReviewLabel",
+        "blockStyles",
+        "music",
+        "particles",
+        "font",
+        "savedColors",
+        "updatedAt"
+      ]
+    },
+    "FolderDoc": {
+      "title": "FolderDoc",
+      "description": "Contact page showcase folder with cover and title.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "maxLength": 120 },
+        "coverUrl": { "type": "string", "maxLength": 2048 },
+        "sortOrder": { "type": "integer" },
+        "isPublic": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "title", "coverUrl", "sortOrder", "isPublic", "createdAt", "updatedAt"]
+    },
+    "FolderPhotoDoc": {
+      "title": "FolderPhotoDoc",
+      "description": "1:1 square photo and caption inside a folder.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "folderId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "url": { "type": "string", "maxLength": 2048 },
+        "caption": { "type": "string", "maxLength": 1000 },
+        "sortOrder": { "type": "integer" },
+        "isPublic": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "folderId", "url", "caption", "sortOrder", "isPublic", "createdAt"]
+    },
+    "HighlightDoc": {
+      "title": "HighlightDoc",
+      "description": "Instagram-style credit highlight story collection.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "maxLength": 100 },
+        "coverUrl": { "type": "string", "maxLength": 2048 },
+        "images": { "type": "array" },
+        "sortOrder": { "type": "integer" },
+        "isPublic": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "title", "coverUrl", "images", "sortOrder", "isPublic", "createdAt", "updatedAt"]
+    },
+    "ReviewDoc": {
+      "title": "ReviewDoc",
+      "description": "Customer credit review with heart rating and optional photo.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "hearts": { "type": "integer" },
+        "review": { "type": "string", "minLength": 1, "maxLength": 1000 },
+        "photoUrl": { "type": "string", "maxLength": 600000 },
+        "dateLabel": { "type": "string", "maxLength": 32 },
+        "isPublic": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "hearts", "review", "dateLabel", "isPublic", "createdAt"]
+    },
+    "MediaFileDoc": {
+      "title": "MediaFileDoc",
+      "description": "Metadata for uploaded shop media assets stored across chunks.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "fileName": { "type": "string", "maxLength": 255 },
+        "mimeType": { "type": "string", "maxLength": 128 },
+        "totalChunks": { "type": "integer" },
+        "byteLength": { "type": "integer" },
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "fileName", "mimeType", "totalChunks", "byteLength", "ownerUid", "createdAt"]
+    },
+    "MediaChunkDoc": {
+      "title": "MediaChunkDoc",
+      "description": "Chunked base64 payload for a MediaFileDoc.",
+      "type": "object",
+      "properties": {
+        "mediaId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "index": { "type": "integer" },
+        "data": { "type": "string", "maxLength": 750000 }
+      },
+      "required": ["mediaId", "index", "data"]
+    }
+  },
+  "firestore": {
+    "/site_config/{docId}": {
+      "schema": { "$ref": "#/entities/SiteConfigDoc" },
+      "description": "Singleton shop configuration stored at docId=main."
+    },
+    "/folders/{folderId}": {
+      "schema": { "$ref": "#/entities/FolderDoc" },
+      "description": "Contact page showcase folders."
+    },
+    "/folders/{folderId}/photos/{photoId}": {
+      "schema": { "$ref": "#/entities/FolderPhotoDoc" },
+      "description": "Unlimited 1:1 photos and captions belonging to a folder."
+    },
+    "/highlights/{highlightId}": {
+      "schema": { "$ref": "#/entities/HighlightDoc" },
+      "description": "Instagram-style highlights shown on the Credit page."
+    },
+    "/reviews/{reviewId}": {
+      "schema": { "$ref": "#/entities/ReviewDoc" },
+      "description": "Public customer credit reviews."
+    },
+    "/media_files/{mediaId}": {
+      "schema": { "$ref": "#/entities/MediaFileDoc" },
+      "description": "Metadata for uploaded permanent shop media assets."
+    },
+    "/media_files/{mediaId}/chunks/{chunkId}": {
+      "schema": { "$ref": "#/entities/MediaChunkDoc" },
+      "description": "Chunked data payloads for uploaded shop media assets."
+    }
+  }
+}
