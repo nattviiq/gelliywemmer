@@ -82,61 +82,100 @@ function readBlobAsDataUrl(blob: Blob): Promise<string> {
   });
 }
 
+function adjustFileNameForMime(fileName: string, mimeType: string): string {
+  const cleanMime = mimeType.split(';')[0].trim().toLowerCase();
+  const base = fileName.replace(/\.[^.]+$/, '') || 'upload';
+  if (cleanMime === 'image/webp') return `${base}.webp`;
+  if (cleanMime === 'image/jpeg' || cleanMime === 'image/jpg') return `${base}.jpg`;
+  if (cleanMime === 'image/png') return `${base}.png`;
+  return fileName;
+}
+
 async function uploadAdminFile(file: File, adminPin: string): Promise<{ url: string; fileName: string }> {
-  const shouldOptimize =
-    file.type.startsWith('image/') &&
-    file.type !== 'image/gif' &&
-    file.type !== 'image/svg+xml' &&
-    file.size > 900 * 1024;
-  const prepared = shouldOptimize
-    ? await optimizeImageForCloud(file, file.name, 1600, 0.88)
-    : { blob: file, mimeType: file.type || 'application/octet-stream' };
+  const lowerName = file.name.toLowerCase();
+  const looksLikeImage =
+    file.type.startsWith('image/') ||
+    /\.(png|jpe?g|jfif|gif|webp|bmp|heic|heif|avif|tiff?)$/i.test(lowerName);
+  const isGifOrSvg = file.type === 'image/gif' || file.type === 'image/svg+xml' || lowerName.endsWith('.gif') || lowerName.endsWith('.svg');
 
-  const isExportedStatic = Boolean(
-    (window as unknown as { __EXPORTED_SITE_DATA__?: unknown }).__EXPORTED_SITE_DATA__,
-  );
+  let prepared: { blob: Blob; mimeType: string } = {
+    blob: file,
+    mimeType: file.type || 'application/octet-stream',
+  };
 
-  for (let attempt = 0; attempt < 2; attempt += 1) {
-    try {
-      const res = await fetch('/api/upload', {
-        method: 'POST',
-        headers: {
-          'Content-Type': prepared.mimeType || file.type || 'application/octet-stream',
-          'x-file-name': encodeURIComponent(file.name),
-          'x-admin-pin': adminPin,
-        },
-        body: prepared.blob,
-      });
-      const contentType = res.headers.get('content-type') || '';
-      if (contentType.includes('application/json')) {
-        const data = (await res.json()) as { url?: string; fileName?: string; error?: string };
-        if (res.ok && data.url) {
-          return { url: data.url, fileName: data.fileName || file.name };
-        }
-        if (res.status >= 400) {
-          throw new Error(data.error || 'อัปโหลดไฟล์ไม่สำเร็จ');
-        }
-      }
-      if (!res.ok) {
-        throw new Error('อัปโหลดไฟล์ไม่สำเร็จ');
-      }
-    } catch (err) {
-      if (isExportedStatic) {
-        const dataUrl = await readBlobAsDataUrl(prepared.blob);
-        return { url: dataUrl, fileName: file.name };
-      }
-      const message = err instanceof Error ? err.message : '';
-      const isHttpError =
-        message.includes('อัปโหลด') ||
-        message.includes('Unsupported') ||
-        message.includes('Unauthorized') ||
-        message.includes('Empty');
-      if (isHttpError || attempt === 1) {
-        throw err instanceof Error ? err : new Error('อัปโหลดไฟล์ไม่สำเร็จ');
-      }
+  if (looksLikeImage && !isGifOrSvg && (file.size > 420 * 1024 || /\.(bmp|heic|heif|tiff?)$/i.test(lowerName))) {
+    prepared = await optimizeImageForCloud(file, file.name, 1440, 0.85);
+    if (prepared.blob.size > 2 * 1024 * 1024) {
+      prepared = await optimizeImageForCloud(prepared.blob, file.name, 1200, 0.78);
     }
   }
-  throw new Error('อัปโหลดไฟล์ไม่สำเร็จ');
+
+  const effectiveName = adjustFileNameForMime(file.name, prepared.mimeType);
+
+  // 1) Try direct raw upload
+  try {
+    const res = await fetch('/api/upload', {
+      method: 'POST',
+      headers: {
+        'Content-Type': prepared.mimeType || 'application/octet-stream',
+        'x-file-name': encodeURIComponent(effectiveName),
+        'x-admin-pin': adminPin,
+      },
+      body: prepared.blob,
+    });
+    const contentType = res.headers.get('content-type') || '';
+    if (contentType.includes('application/json')) {
+      const data = (await res.json()) as { url?: string; fileName?: string; error?: string };
+      if (res.ok && data.url) {
+        return { url: data.url, fileName: data.fileName || effectiveName };
+      }
+      if (res.status === 401) {
+        throw new Error(data.error || 'รหัส PIN ไม่ถูกต้อง');
+      }
+    }
+  } catch (err) {
+    if (err instanceof Error && err.message.includes('PIN')) {
+      throw err;
+    }
+  }
+
+  // 2) Fallback: JSON base64 upload (reliable across proxies that reject raw binary POSTs)
+  try {
+    const dataUrl = await readBlobAsDataUrl(prepared.blob);
+    const res = await fetch('/api/upload-base64', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-admin-pin': adminPin,
+      },
+      body: JSON.stringify({
+        fileName: effectiveName,
+        mimeType: prepared.mimeType,
+        dataBase64: dataUrl,
+      }),
+    });
+    const contentType = res.headers.get('content-type') || '';
+    if (contentType.includes('application/json')) {
+      const data = (await res.json()) as { url?: string; fileName?: string; error?: string };
+      if (res.ok && data.url) {
+        return { url: data.url, fileName: data.fileName || effectiveName };
+      }
+      if (res.status === 401) {
+        throw new Error(data.error || 'รหัส PIN ไม่ถูกต้อง');
+      }
+      if (res.status >= 400 && data.error) {
+        throw new Error(data.error);
+      }
+    }
+  } catch (err) {
+    if (err instanceof Error && (err.message.includes('PIN') || err.message.includes('Unsupported'))) {
+      throw err;
+    }
+  }
+
+  // 3) Final fallback for static exports / offline mode
+  const fallbackDataUrl = await readBlobAsDataUrl(prepared.blob);
+  return { url: fallbackDataUrl, fileName: effectiveName };
 }
 
 export function AdminEditorModals({
@@ -162,9 +201,6 @@ export function AdminEditorModals({
   const [confirmDeleteHighlight, setConfirmDeleteHighlight] = useState(false);
   const [activeFolderId, setActiveFolderId] = useState<string>('');
   const [confirmDeleteFolder, setConfirmDeleteFolder] = useState(false);
-  const fileRef = useRef<HTMLInputElement | null>(null);
-  const highlightGalleryInputRef = useRef<HTMLInputElement | null>(null);
-  const folderGalleryInputRef = useRef<HTMLInputElement | null>(null);
   const snapshotRef = useRef<SiteConfig | null>(null);
   const dragStateRef = useRef<{
     active: boolean;
@@ -445,19 +481,6 @@ export function AdminEditorModals({
                 <X className="h-4 w-4" />
               </button>
             </div>
-            <input
-              ref={fileRef}
-              type="file"
-              accept="image/*,.gif"
-              className="hidden"
-              onChange={(e) => {
-                const file = e.target.files?.[0];
-                if (file) {
-                  void handleUpload(file, (url) => (prev) => ({ ...prev, profileImageUrl: url }));
-                }
-                e.target.value = '';
-              }}
-            />
             <div className="flex justify-center">
               <div className="h-28 w-28 overflow-hidden rounded-full border-2 border-pink-200 bg-[#FFF5F8]">
                 {config.profileImageUrl ? (
@@ -475,15 +498,23 @@ export function AdminEditorModals({
               </div>
             </div>
             <div className="flex gap-2">
-              <button
-                type="button"
-                disabled={uploading}
-                onClick={() => fileRef.current?.click()}
-                className="flex min-h-[44px] flex-1 items-center justify-center gap-2 rounded-2xl bg-[#EC8FB2] px-4 text-sm font-semibold text-white hover:bg-[#E27CA3]"
-              >
+              <label className="relative flex min-h-[44px] flex-1 cursor-pointer items-center justify-center gap-2 overflow-hidden rounded-2xl bg-[#EC8FB2] px-4 text-sm font-semibold text-white hover:bg-[#E27CA3]">
+                <input
+                  type="file"
+                  accept="image/*,.png,.jpg,.jpeg,.gif,.webp,.heic,.heif,.avif,.jfif,.bmp"
+                  disabled={uploading}
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    e.target.value = '';
+                    if (file) {
+                      void handleUpload(file, (url) => (prev) => ({ ...prev, profileImageUrl: url }));
+                    }
+                  }}
+                  className="absolute inset-0 z-10 h-full w-full cursor-pointer opacity-0"
+                />
                 <Upload className="h-4 w-4" />
                 {uploading ? 'กำลังอัปโหลด...' : 'อัปโหลดรูป / GIF'}
-              </button>
+              </label>
               {config.profileImageUrl && (
                 <button
                   type="button"
@@ -510,19 +541,6 @@ export function AdminEditorModals({
                 <X className="h-4 w-4" />
               </button>
             </div>
-            <input
-              ref={fileRef}
-              type="file"
-              accept="image/*,.gif"
-              className="hidden"
-              onChange={(e) => {
-                const file = e.target.files?.[0];
-                if (file) {
-                  void handleUpload(file, (url) => (prev) => ({ ...prev, coverImageUrl: url }));
-                }
-                e.target.value = '';
-              }}
-            />
             <div className="h-36 w-full overflow-hidden rounded-2xl border border-pink-200 bg-[#FFF5F8]">
               {config.coverImageUrl ? (
                 <CloudImage
@@ -538,15 +556,23 @@ export function AdminEditorModals({
               )}
             </div>
             <div className="flex gap-2">
-              <button
-                type="button"
-                disabled={uploading}
-                onClick={() => fileRef.current?.click()}
-                className="flex min-h-[44px] flex-1 items-center justify-center gap-2 rounded-2xl bg-[#EC8FB2] px-4 text-sm font-semibold text-white hover:bg-[#E27CA3]"
-              >
+              <label className="relative flex min-h-[44px] flex-1 cursor-pointer items-center justify-center gap-2 overflow-hidden rounded-2xl bg-[#EC8FB2] px-4 text-sm font-semibold text-white hover:bg-[#E27CA3]">
+                <input
+                  type="file"
+                  accept="image/*,.png,.jpg,.jpeg,.gif,.webp,.heic,.heif,.avif,.jfif,.bmp"
+                  disabled={uploading}
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    e.target.value = '';
+                    if (file) {
+                      void handleUpload(file, (url) => (prev) => ({ ...prev, coverImageUrl: url }));
+                    }
+                  }}
+                  className="absolute inset-0 z-10 h-full w-full cursor-pointer opacity-0"
+                />
                 <Upload className="h-4 w-4" />
                 {uploading ? 'กำลังอัปโหลด...' : 'อัปโหลดรูปปก / GIF'}
-              </button>
+              </label>
               {config.coverImageUrl && (
                 <button
                   type="button"
@@ -573,20 +599,6 @@ export function AdminEditorModals({
                 <X className="h-4 w-4" />
               </button>
             </div>
-
-            <input
-              ref={fileRef}
-              type="file"
-              accept="image/png,image/gif,image/webp"
-              className="hidden"
-              onChange={(e) => {
-                const file = e.target.files?.[0];
-                if (file) {
-                  void handleUpload(file, (url) => (prev) => ({ ...prev, frameImageUrl: url }));
-                }
-                e.target.value = '';
-              }}
-            />
 
             {/* Interactive drag stage */}
             <div
@@ -719,15 +731,23 @@ export function AdminEditorModals({
             )}
 
             <div className="flex gap-2">
-              <button
-                type="button"
-                disabled={uploading}
-                onClick={() => fileRef.current?.click()}
-                className="flex min-h-[44px] flex-1 items-center justify-center gap-2 rounded-2xl bg-[#EC8FB2] px-4 text-sm font-semibold text-white hover:bg-[#E27CA3]"
-              >
+              <label className="relative flex min-h-[44px] flex-1 cursor-pointer items-center justify-center gap-2 overflow-hidden rounded-2xl bg-[#EC8FB2] px-4 text-sm font-semibold text-white hover:bg-[#E27CA3]">
+                <input
+                  type="file"
+                  accept="image/*,.png,.gif,.webp"
+                  disabled={uploading}
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    e.target.value = '';
+                    if (file) {
+                      void handleUpload(file, (url) => (prev) => ({ ...prev, frameImageUrl: url }));
+                    }
+                  }}
+                  className="absolute inset-0 z-10 h-full w-full cursor-pointer opacity-0"
+                />
                 <Upload className="h-4 w-4" />
                 {uploading ? 'กำลังอัปโหลด...' : 'อัปโหลดกรอบ PNG / GIF'}
-              </button>
+              </label>
               {config.frameImageUrl && (
                 <button
                   type="button"
@@ -797,29 +817,24 @@ export function AdminEditorModals({
               onSaveColor={onSaveColor}
               onDeleteSavedColor={onDeleteSavedColor}
             />
-            <input
-              ref={fileRef}
-              type="file"
-              accept="image/*,.gif"
-              className="hidden"
-              onChange={(e) => {
-                const file = e.target.files?.[0];
-                if (file) {
-                  void handleUpload(file, (url) => (prev) => ({ ...prev, pageBgImageUrl: url }));
-                }
-                e.target.value = '';
-              }}
-            />
             <div className="flex gap-2">
-              <button
-                type="button"
-                disabled={uploading}
-                onClick={() => fileRef.current?.click()}
-                className="flex min-h-[44px] flex-1 items-center justify-center gap-2 rounded-2xl bg-[#EC8FB2] px-4 text-sm font-semibold text-white hover:bg-[#E27CA3]"
-              >
+              <label className="relative flex min-h-[44px] flex-1 cursor-pointer items-center justify-center gap-2 overflow-hidden rounded-2xl bg-[#EC8FB2] px-4 text-sm font-semibold text-white hover:bg-[#E27CA3]">
+                <input
+                  type="file"
+                  accept="image/*,.png,.jpg,.jpeg,.gif,.webp,.heic,.heif,.avif,.jfif,.bmp"
+                  disabled={uploading}
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    e.target.value = '';
+                    if (file) {
+                      void handleUpload(file, (url) => (prev) => ({ ...prev, pageBgImageUrl: url }));
+                    }
+                  }}
+                  className="absolute inset-0 z-10 h-full w-full cursor-pointer opacity-0"
+                />
                 <Upload className="h-4 w-4" />
                 {uploading ? 'กำลังอัปโหลด...' : 'อัปโหลดภาพพื้นหลัง / GIF'}
-              </button>
+              </label>
               {config.pageBgImageUrl && (
                 <button
                   type="button"
@@ -1096,23 +1111,6 @@ export function AdminEditorModals({
               </button>
             </div>
 
-            <input
-              ref={fileRef}
-              type="file"
-              accept=".mp3,.mp4,audio/mpeg,video/mp4,audio/mp4"
-              className="hidden"
-              onChange={(e) => {
-                const file = e.target.files?.[0];
-                if (file) {
-                  void handleUpload(file, (url, fileName) => (prev) => ({
-                    ...prev,
-                    music: { ...prev.music, url, fileName, enabled: true },
-                  }));
-                }
-                e.target.value = '';
-              }}
-            />
-
             <div className="rounded-2xl border border-pink-100 bg-[#FFF9FB] p-3 text-xs text-[#6D3B4E]">
               <p className="font-semibold">
                 ไฟล์ปัจจุบัน: {config.music.fileName || 'ยังไม่ได้อัปโหลดเพลง'}
@@ -1156,15 +1154,26 @@ export function AdminEditorModals({
             </div>
 
             <div className="flex gap-2">
-              <button
-                type="button"
-                disabled={uploading}
-                onClick={() => fileRef.current?.click()}
-                className="flex min-h-[44px] flex-1 items-center justify-center gap-2 rounded-2xl bg-[#EC8FB2] px-4 text-sm font-semibold text-white hover:bg-[#E27CA3]"
-              >
+              <label className="relative flex min-h-[44px] flex-1 cursor-pointer items-center justify-center gap-2 overflow-hidden rounded-2xl bg-[#EC8FB2] px-4 text-sm font-semibold text-white hover:bg-[#E27CA3]">
+                <input
+                  type="file"
+                  accept=".mp3,.mp4,.m4a,.wav,.ogg,audio/mpeg,video/mp4,audio/mp4"
+                  disabled={uploading}
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    e.target.value = '';
+                    if (file) {
+                      void handleUpload(file, (url, fileName) => (prev) => ({
+                        ...prev,
+                        music: { ...prev.music, url, fileName, enabled: true },
+                      }));
+                    }
+                  }}
+                  className="absolute inset-0 z-10 h-full w-full cursor-pointer opacity-0"
+                />
                 <Upload className="h-4 w-4" />
                 {uploading ? 'กำลังอัปโหลด...' : 'อัปโหลด MP3 / MP4'}
-              </button>
+              </label>
               {config.music.url && (
                 <button
                   type="button"
@@ -1200,42 +1209,36 @@ export function AdminEditorModals({
               </button>
             </div>
 
-            <input
-              ref={fileRef}
-              type="file"
-              accept=".ttf,.otf,.woff,.woff2"
-              className="hidden"
-              onChange={(e) => {
-                const file = e.target.files?.[0];
-                if (file) {
-                  void handleUpload(file, (url, fileName) => (prev) => ({
-                    ...prev,
-                    font: {
-                      family: 'CustomShopFont',
-                      sourceUrl: url,
-                      fileName,
-                    },
-                  }));
-                }
-                e.target.value = '';
-              }}
-            />
-
             <div className="rounded-2xl border border-pink-100 bg-[#FFF9FB] p-3 text-xs text-[#6D3B4E]">
               <p className="font-semibold">
                 ฟอนต์ปัจจุบัน: {config.font.fileName || config.font.family || 'ฟอนต์เริ่มต้น'}
               </p>
             </div>
 
-            <button
-              type="button"
-              disabled={uploading}
-              onClick={() => fileRef.current?.click()}
-              className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-2xl bg-[#EC8FB2] px-4 text-sm font-semibold text-white hover:bg-[#E27CA3]"
-            >
+            <label className="relative flex min-h-[44px] w-full cursor-pointer items-center justify-center gap-2 overflow-hidden rounded-2xl bg-[#EC8FB2] px-4 text-sm font-semibold text-white hover:bg-[#E27CA3]">
+              <input
+                type="file"
+                accept=".ttf,.otf,.woff,.woff2"
+                disabled={uploading}
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  e.target.value = '';
+                  if (file) {
+                    void handleUpload(file, (url, fileName) => (prev) => ({
+                      ...prev,
+                      font: {
+                        family: 'CustomShopFont',
+                        sourceUrl: url,
+                        fileName,
+                      },
+                    }));
+                  }
+                }}
+                className="absolute inset-0 z-10 h-full w-full cursor-pointer opacity-0"
+              />
               <Upload className="h-4 w-4" />
               {uploading ? 'กำลังอัปโหลด...' : 'อัปโหลดไฟล์ฟอนต์ (.ttf / .otf / .woff2)'}
-            </button>
+            </label>
 
             <div className="space-y-2 rounded-2xl border border-pink-100 bg-[#FFF9FB] p-3">
               <p className="text-xs font-semibold text-[#6D3B4E]">หรือใช้ลิงก์ Google Fonts CSS</p>
@@ -1304,23 +1307,6 @@ export function AdminEditorModals({
                 <X className="h-4 w-4" />
               </button>
             </div>
-
-            <input
-              ref={fileRef}
-              type="file"
-              accept="image/png,image/webp,image/gif"
-              className="hidden"
-              onChange={(e) => {
-                const file = e.target.files?.[0];
-                if (file) {
-                  void handleUpload(file, (url) => (prev) => ({
-                    ...prev,
-                    particles: { ...prev.particles, imageUrl: url, enabled: true },
-                  }));
-                }
-                e.target.value = '';
-              }}
-            />
 
             <div className="space-y-3 rounded-2xl border border-pink-100 bg-[#FFF9FB] p-3 text-xs text-[#6D3B4E]">
               <label className="flex items-center justify-between font-semibold">
@@ -1409,15 +1395,26 @@ export function AdminEditorModals({
               </div>
             )}
 
-            <button
-              type="button"
-              disabled={uploading}
-              onClick={() => fileRef.current?.click()}
-              className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-2xl bg-[#EC8FB2] px-4 text-sm font-semibold text-white hover:bg-[#E27CA3]"
-            >
+            <label className="relative flex min-h-[44px] w-full cursor-pointer items-center justify-center gap-2 overflow-hidden rounded-2xl bg-[#EC8FB2] px-4 text-sm font-semibold text-white hover:bg-[#E27CA3]">
+              <input
+                type="file"
+                accept="image/*,.png,.webp,.gif"
+                disabled={uploading}
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  e.target.value = '';
+                  if (file) {
+                    void handleUpload(file, (url) => (prev) => ({
+                      ...prev,
+                      particles: { ...prev.particles, imageUrl: url, enabled: true },
+                    }));
+                  }
+                }}
+                className="absolute inset-0 z-10 h-full w-full cursor-pointer opacity-0"
+              />
               <Upload className="h-4 w-4" />
               {uploading ? 'กำลังอัปโหลด...' : 'อัปโหลดรูป PNG สำหรับเอฟเฟคโปรย'}
-            </button>
+            </label>
           </div>
         )}
 
@@ -1434,9 +1431,8 @@ export function AdminEditorModals({
             }));
           };
 
-          const handleUploadMultipleHighlightImages = async (files: FileList | null) => {
-            if (!files || files.length === 0) return;
-            const fileList = Array.from(files);
+          const handleUploadMultipleHighlightImages = async (fileList: File[]) => {
+            if (fileList.length === 0) return;
             setUploading(true);
             setError('');
             setInstantSavedNote('');
@@ -1562,24 +1558,6 @@ export function AdminEditorModals({
                 <span className="mb-2 block text-xs font-semibold text-[#6D3B4E]">
                   รูปปกไฮไลท์ (รูปภาพ / GIF)
                 </span>
-                <input
-                  ref={fileRef}
-                  type="file"
-                  accept="image/*,.gif"
-                  className="hidden"
-                  onChange={(e) => {
-                    const file = e.target.files?.[0];
-                    if (file) {
-                      void handleUpload(file, (url) => (prev) => ({
-                        ...prev,
-                        highlights: (prev.highlights || []).map((h) =>
-                          h.id === currentHl.id ? { ...h, coverUrl: url } : h,
-                        ),
-                      }));
-                    }
-                    e.target.value = '';
-                  }}
-                />
                 <div className="flex items-center gap-3">
                   <div className="h-16 w-16 shrink-0 overflow-hidden rounded-full border-2 border-pink-200 bg-white">
                     {currentHl.coverUrl ? (
@@ -1596,15 +1574,28 @@ export function AdminEditorModals({
                     )}
                   </div>
                   <div className="flex flex-1 flex-wrap gap-2">
-                    <button
-                      type="button"
-                      disabled={uploading}
-                      onClick={() => fileRef.current?.click()}
-                      className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-pink-200 bg-white px-3 text-xs font-semibold text-[#6D3B4E] hover:bg-pink-50"
-                    >
+                    <label className="relative inline-flex min-h-[40px] cursor-pointer items-center gap-1.5 overflow-hidden rounded-xl border border-pink-200 bg-white px-3 text-xs font-semibold text-[#6D3B4E] hover:bg-pink-50">
+                      <input
+                        type="file"
+                        accept="image/*,.png,.jpg,.jpeg,.gif,.webp,.heic,.heif,.avif,.jfif,.bmp"
+                        disabled={uploading || saving}
+                        onChange={(e) => {
+                          const file = e.target.files?.[0];
+                          e.target.value = '';
+                          if (file) {
+                            void handleUpload(file, (url) => (prev) => ({
+                              ...prev,
+                              highlights: (prev.highlights || []).map((h) =>
+                                h.id === currentHl.id ? { ...h, coverUrl: url } : h,
+                              ),
+                            }));
+                          }
+                        }}
+                        className="absolute inset-0 z-10 h-full w-full cursor-pointer opacity-0"
+                      />
                       <Upload className="h-3.5 w-3.5 text-[#DF749D]" />
                       เปลี่ยนปก
-                    </button>
+                    </label>
                     {currentHl.coverUrl && (
                       <button
                         type="button"
@@ -1624,30 +1615,28 @@ export function AdminEditorModals({
                   <span className="text-xs font-semibold text-[#6D3B4E] tabular-nums">
                     ภาพในไฮไลท์ ({currentHl.images.length} รูป · ไม่จำกัด)
                   </span>
-                  <input
-                    ref={highlightGalleryInputRef}
-                    type="file"
-                    accept="image/*,.gif"
-                    multiple
-                    className="hidden"
-                    onChange={(e) => {
-                      void handleUploadMultipleHighlightImages(e.target.files);
-                      e.target.value = '';
-                    }}
-                  />
-                  <button
-                    type="button"
-                    disabled={uploading || saving}
-                    onClick={() => highlightGalleryInputRef.current?.click()}
-                    className="inline-flex shrink-0 items-center gap-1 rounded-xl border border-pink-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-[#6D3B4E] hover:bg-pink-50 disabled:opacity-60"
-                  >
+                  <label className="relative inline-flex shrink-0 cursor-pointer items-center gap-1 overflow-hidden rounded-xl border border-pink-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-[#6D3B4E] hover:bg-pink-50">
+                    <input
+                      type="file"
+                      accept="image/*,.png,.jpg,.jpeg,.gif,.webp,.heic,.heif,.avif,.jfif,.bmp"
+                      multiple
+                      disabled={uploading || saving}
+                      onChange={(e) => {
+                        const picked = e.target.files ? Array.from(e.target.files) : [];
+                        e.target.value = '';
+                        if (picked.length > 0) {
+                          void handleUploadMultipleHighlightImages(picked);
+                        }
+                      }}
+                      className="absolute inset-0 z-10 h-full w-full cursor-pointer opacity-0"
+                    />
                     <Plus className="h-3.5 w-3.5 text-[#DF749D]" />
                     {uploading && uploadProgress
                       ? `กำลังอัปโหลด (${uploadProgress.current}/${uploadProgress.total})...`
                       : uploading
                         ? 'กำลังอัปโหลด...'
                         : 'เพิ่มภาพ'}
-                  </button>
+                  </label>
                 </div>
 
                 {instantSavedNote && (
@@ -1657,15 +1646,24 @@ export function AdminEditorModals({
                 )}
 
                 {currentHl.images.length === 0 ? (
-                  <button
-                    type="button"
-                    disabled={uploading || saving}
-                    onClick={() => highlightGalleryInputRef.current?.click()}
-                    className="flex w-full flex-col items-center justify-center gap-1 rounded-xl border border-dashed border-pink-200 bg-white py-5 text-xs text-[#9B6B7D] hover:bg-pink-50/50"
-                  >
+                  <label className="relative flex w-full cursor-pointer flex-col items-center justify-center gap-1 overflow-hidden rounded-xl border border-dashed border-pink-200 bg-white py-5 text-xs text-[#9B6B7D] hover:bg-pink-50/50">
+                    <input
+                      type="file"
+                      accept="image/*,.png,.jpg,.jpeg,.gif,.webp,.heic,.heif,.avif,.jfif,.bmp"
+                      multiple
+                      disabled={uploading || saving}
+                      onChange={(e) => {
+                        const picked = e.target.files ? Array.from(e.target.files) : [];
+                        e.target.value = '';
+                        if (picked.length > 0) {
+                          void handleUploadMultipleHighlightImages(picked);
+                        }
+                      }}
+                      className="absolute inset-0 z-10 h-full w-full cursor-pointer opacity-0"
+                    />
                     <ImagePlus className="h-5 w-5 text-[#DF749D]" />
                     <span>แตะเพื่อเพิ่มรูปภาพในไฮไลท์ (ไม่จำกัด · เพิ่มเสร็จบันทึกทันที)</span>
-                  </button>
+                  </label>
                 ) : (
                   <div className="lace-scroll grid max-h-[340px] grid-cols-3 gap-2 overflow-y-auto pr-1">
                     {currentHl.images.map((imgUrl, idx) => (
@@ -1820,19 +1818,23 @@ export function AdminEditorModals({
             });
           };
 
-          const handleUploadFolderPhotos = async (files: FileList | null) => {
-            if (!files || files.length === 0) return;
+          const handleUploadFolderPhotos = async (fileList: File[]) => {
+            if (fileList.length === 0) return;
             setUploading(true);
             setError('');
+            setUploadProgress({ current: 0, total: fileList.length });
             try {
               const newPhotos: FolderPhoto[] = [];
-              for (const file of Array.from(files)) {
+              let done = 0;
+              for (const file of fileList) {
                 const { url } = await uploadAdminFile(file, adminPin);
                 newPhotos.push({
                   id: `fp-${Date.now()}-${Math.random().toString(16).slice(2, 7)}`,
                   url,
                   caption: '',
                 });
+                done += 1;
+                setUploadProgress({ current: done, total: fileList.length });
               }
               onUpdateDraft((prev) => ({
                 ...prev,
@@ -1850,6 +1852,7 @@ export function AdminEditorModals({
               setError(err instanceof Error ? err.message : 'อัปโหลดภาพไม่สำเร็จ');
             } finally {
               setUploading(false);
+              setUploadProgress(null);
             }
           };
 
@@ -1887,24 +1890,6 @@ export function AdminEditorModals({
                 <span className="mb-2 block text-xs font-semibold text-[#6D3B4E]">
                   ปกโฟลเดอร์ (รูปภาพ / GIF)
                 </span>
-                <input
-                  ref={fileRef}
-                  type="file"
-                  accept="image/*,.gif"
-                  className="hidden"
-                  onChange={(e) => {
-                    const file = e.target.files?.[0];
-                    if (file) {
-                      void handleUpload(file, (url) => (prev) => ({
-                        ...prev,
-                        contactFolders: (prev.contactFolders || []).map((f) =>
-                          f.id === currentFolder.id ? { ...f, coverUrl: url } : f,
-                        ),
-                      }));
-                    }
-                    e.target.value = '';
-                  }}
-                />
                 <div className="flex items-center gap-3">
                   <div className="aspect-square h-16 w-16 shrink-0 overflow-hidden rounded-2xl border-2 border-pink-200 bg-white">
                     {currentFolder.coverUrl ? (
@@ -1921,15 +1906,28 @@ export function AdminEditorModals({
                     )}
                   </div>
                   <div className="flex flex-1 flex-wrap gap-2">
-                    <button
-                      type="button"
-                      disabled={uploading}
-                      onClick={() => fileRef.current?.click()}
-                      className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-pink-200 bg-white px-3 text-xs font-semibold text-[#6D3B4E] hover:bg-pink-50"
-                    >
+                    <label className="relative inline-flex min-h-[40px] cursor-pointer items-center gap-1.5 overflow-hidden rounded-xl border border-pink-200 bg-white px-3 text-xs font-semibold text-[#6D3B4E] hover:bg-pink-50">
+                      <input
+                        type="file"
+                        accept="image/*,.png,.jpg,.jpeg,.gif,.webp,.heic,.heif,.avif,.jfif,.bmp"
+                        disabled={uploading}
+                        onChange={(e) => {
+                          const file = e.target.files?.[0];
+                          e.target.value = '';
+                          if (file) {
+                            void handleUpload(file, (url) => (prev) => ({
+                              ...prev,
+                              contactFolders: (prev.contactFolders || []).map((f) =>
+                                f.id === currentFolder.id ? { ...f, coverUrl: url } : f,
+                              ),
+                            }));
+                          }
+                        }}
+                        className="absolute inset-0 z-10 h-full w-full cursor-pointer opacity-0"
+                      />
                       <Upload className="h-3.5 w-3.5 text-[#DF749D]" />
                       เปลี่ยนปกโฟลเดอร์
-                    </button>
+                    </label>
                     {currentFolder.coverUrl && (
                       <button
                         type="button"
@@ -1945,42 +1943,53 @@ export function AdminEditorModals({
 
               {/* Unlimited 1:1 photos + captions */}
               <div className="rounded-2xl border border-pink-100 bg-[#FFF9FB] p-3">
-                <div className="mb-2.5 flex items-center justify-between">
+                <div className="mb-2.5 flex items-center justify-between gap-2">
                   <span className="text-xs font-semibold text-[#6D3B4E] tabular-nums">
                     รูปภาพ 1:1 ในโฟลเดอร์ ({currentFolder.photos.length} รูป)
                   </span>
-                  <input
-                    ref={folderGalleryInputRef}
-                    type="file"
-                    accept="image/*,.gif"
-                    multiple
-                    className="hidden"
-                    onChange={(e) => {
-                      void handleUploadFolderPhotos(e.target.files);
-                      e.target.value = '';
-                    }}
-                  />
-                  <button
-                    type="button"
-                    disabled={uploading}
-                    onClick={() => folderGalleryInputRef.current?.click()}
-                    className="inline-flex min-h-[36px] items-center gap-1 rounded-xl border border-pink-200 bg-white px-3 text-xs font-semibold text-[#6D3B4E] hover:bg-pink-50"
-                  >
+                  <label className="relative inline-flex min-h-[36px] shrink-0 cursor-pointer items-center gap-1 overflow-hidden rounded-xl border border-pink-200 bg-white px-3 text-xs font-semibold text-[#6D3B4E] hover:bg-pink-50">
+                    <input
+                      type="file"
+                      accept="image/*,.png,.jpg,.jpeg,.gif,.webp,.heic,.heif,.avif,.jfif,.bmp"
+                      multiple
+                      disabled={uploading}
+                      onChange={(e) => {
+                        const picked = e.target.files ? Array.from(e.target.files) : [];
+                        e.target.value = '';
+                        if (picked.length > 0) {
+                          void handleUploadFolderPhotos(picked);
+                        }
+                      }}
+                      className="absolute inset-0 z-10 h-full w-full cursor-pointer opacity-0"
+                    />
                     <Plus className="h-3.5 w-3.5 text-[#DF749D]" />
-                    {uploading ? 'กำลังอัปโหลด...' : 'เพิ่มภาพ'}
-                  </button>
+                    {uploading && uploadProgress
+                      ? `กำลังอัปโหลด (${uploadProgress.current}/${uploadProgress.total})...`
+                      : uploading
+                        ? 'กำลังอัปโหลด...'
+                        : 'เพิ่มภาพ'}
+                  </label>
                 </div>
 
                 {currentFolder.photos.length === 0 ? (
-                  <button
-                    type="button"
-                    disabled={uploading}
-                    onClick={() => folderGalleryInputRef.current?.click()}
-                    className="flex w-full flex-col items-center justify-center gap-1 rounded-xl border border-dashed border-pink-200 bg-white py-6 text-xs text-[#9B6B7D] hover:bg-pink-50/50"
-                  >
+                  <label className="relative flex w-full cursor-pointer flex-col items-center justify-center gap-1 overflow-hidden rounded-xl border border-dashed border-pink-200 bg-white py-6 text-xs text-[#9B6B7D] hover:bg-pink-50/50">
+                    <input
+                      type="file"
+                      accept="image/*,.png,.jpg,.jpeg,.gif,.webp,.heic,.heif,.avif,.jfif,.bmp"
+                      multiple
+                      disabled={uploading}
+                      onChange={(e) => {
+                        const picked = e.target.files ? Array.from(e.target.files) : [];
+                        e.target.value = '';
+                        if (picked.length > 0) {
+                          void handleUploadFolderPhotos(picked);
+                        }
+                      }}
+                      className="absolute inset-0 z-10 h-full w-full cursor-pointer opacity-0"
+                    />
                     <ImagePlus className="h-5 w-5 text-[#DF749D]" />
                     <span>แตะเพื่อเพิ่มภาพ 1:1 เข้าโฟลเดอร์ (ใส่ได้ไม่จำกัด)</span>
-                  </button>
+                  </label>
                 ) : (
                   <div className="grid grid-cols-2 gap-3">
                     {currentFolder.photos.map((photo, idx) => (

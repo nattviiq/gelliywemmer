@@ -95,18 +95,33 @@ function arrayBufferToBase64(buffer: ArrayBuffer): string {
   return btoa(binary);
 }
 
+function inferImageMimeFromName(fileName: string): string {
+  const lower = fileName.toLowerCase();
+  if (lower.endsWith('.png') || lower.endsWith('.apng')) return 'image/png';
+  if (lower.endsWith('.jpg') || lower.endsWith('.jpeg') || lower.endsWith('.jfif')) return 'image/jpeg';
+  if (lower.endsWith('.webp')) return 'image/webp';
+  if (lower.endsWith('.gif')) return 'image/gif';
+  if (lower.endsWith('.svg')) return 'image/svg+xml';
+  if (lower.endsWith('.bmp')) return 'image/bmp';
+  if (lower.endsWith('.avif')) return 'image/avif';
+  if (lower.endsWith('.heic')) return 'image/heic';
+  if (lower.endsWith('.heif')) return 'image/heif';
+  return '';
+}
+
 export async function optimizeImageForCloud(
   blob: Blob,
   fileName: string,
-  maxDimension = 1280,
+  maxDimension = 1440,
   targetQuality = 0.86,
 ): Promise<{ blob: Blob; mimeType: string }> {
-  const mime = blob.type || '';
+  const mime = (blob.type || inferImageMimeFromName(fileName)).split(';')[0].trim().toLowerCase();
   if (!mime.startsWith('image/') || mime === 'image/gif' || mime === 'image/svg+xml') {
     return { blob, mimeType: mime || 'application/octet-stream' };
   }
+  const forceConvert = mime === 'image/bmp' || mime === 'image/tiff' || mime === 'image/heic' || mime === 'image/heif';
   // Keep small images untouched to preserve crisp pixel detail & PNG transparency
-  if (blob.size <= 350 * 1024) {
+  if (!forceConvert && blob.size <= 350 * 1024) {
     return { blob, mimeType: mime };
   }
 
@@ -130,7 +145,7 @@ export async function optimizeImageForCloud(
       const outMime = mime === 'image/png' ? 'image/webp' : 'image/jpeg';
       canvas.toBlob(
         (converted) => {
-          if (converted && converted.size < blob.size) {
+          if (converted && (forceConvert || converted.size < blob.size)) {
             resolve({ blob: converted, mimeType: outMime });
           } else {
             resolve({ blob, mimeType: mime });

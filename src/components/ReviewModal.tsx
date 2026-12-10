@@ -36,6 +36,7 @@ export function ReviewModal({ open, onClose, onSubmitted }: ReviewModalProps) {
 
   const handlePhotoChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = '';
     if (!file) return;
     setError('');
     setUploadingPhoto(true);
@@ -76,7 +77,6 @@ export function ReviewModal({ open, onClose, onSubmitted }: ReviewModalProps) {
       setError(err instanceof Error ? err.message : 'อัปโหลดรูปไม่สำเร็จ');
     } finally {
       setUploadingPhoto(false);
-      e.target.value = '';
     }
   };
 
@@ -270,22 +270,18 @@ export function ReviewModal({ open, onClose, onSubmitted }: ReviewModalProps) {
           )}
 
           <div className="flex flex-col gap-2.5 pt-1">
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept="image/*"
-              onChange={handlePhotoChange}
-              className="hidden"
-            />
-            <button
-              type="button"
-              disabled={uploadingPhoto}
-              onClick={() => fileInputRef.current?.click()}
-              className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-2xl border border-dashed border-pink-300 bg-[#FFF7FA] px-4 py-2.5 text-sm font-semibold text-[#7B445A] transition-colors hover:bg-[#FFEBF2]"
-            >
+            <label className="relative flex min-h-[44px] w-full cursor-pointer items-center justify-center gap-2 overflow-hidden rounded-2xl border border-dashed border-pink-300 bg-[#FFF7FA] px-4 py-2.5 text-sm font-semibold text-[#7B445A] transition-colors hover:bg-[#FFEBF2]">
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="image/*,.png,.jpg,.jpeg,.gif,.webp,.heic,.heif,.avif,.jfif,.bmp"
+                disabled={uploadingPhoto}
+                onChange={handlePhotoChange}
+                className="absolute inset-0 z-10 h-full w-full cursor-pointer opacity-0"
+              />
               <ImagePlus className="h-4 w-4 text-[#DF749D]" />
               <span>{uploadingPhoto ? 'กำลังอัปโหลดรูป...' : 'add photo ♡'}</span>
-            </button>
+            </label>
 
             <button
               type="submit"

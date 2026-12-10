@@ -134,15 +134,51 @@ function writeStore(store: StoreShape): void {
   fs.renameSync(tmpPath, STORE_PATH);
 }
 
-function sanitizeExtension(filename: string, contentType: string): string {
+function detectImageExtensionFromBuffer(buf: Buffer): string {
+  if (buf.length >= 8 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) {
+    return '.png';
+  }
+  if (buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
+    return '.jpg';
+  }
+  if (buf.length >= 6 && buf.subarray(0, 6).toString('ascii').startsWith('GIF8')) {
+    return '.gif';
+  }
+  if (
+    buf.length >= 12 &&
+    buf.subarray(0, 4).toString('ascii') === 'RIFF' &&
+    buf.subarray(8, 12).toString('ascii') === 'WEBP'
+  ) {
+    return '.webp';
+  }
+  if (buf.length >= 2 && buf[0] === 0x42 && buf[1] === 0x4d) {
+    return '.bmp';
+  }
+  if (buf.length >= 12 && buf.subarray(4, 8).toString('ascii') === 'ftyp') {
+    const brand = buf.subarray(8, 12).toString('ascii').toLowerCase();
+    if (brand.startsWith('hei') || brand === 'mif1' || brand === 'msf1') return '.heic';
+    if (brand.startsWith('avi')) return '.avif';
+  }
+  return '';
+}
+
+function sanitizeExtension(filename: string, contentType: string, buf?: Buffer): string {
   const extFromName = path.extname(filename).toLowerCase().replace(/[^a-z0-9.]/g, '');
   const allowedExts = new Set([
     '.png',
     '.jpg',
     '.jpeg',
+    '.jfif',
     '.gif',
     '.webp',
     '.svg',
+    '.heic',
+    '.heif',
+    '.avif',
+    '.bmp',
+    '.tif',
+    '.tiff',
+    '.apng',
     '.mp3',
     '.mp4',
     '.m4a',
@@ -156,22 +192,43 @@ function sanitizeExtension(filename: string, contentType: string): string {
   if (extFromName && allowedExts.has(extFromName)) {
     return extFromName;
   }
+  const cleanMime = contentType.split(';')[0].trim().toLowerCase();
   const mimeMap: Record<string, string> = {
     'image/png': '.png',
+    'image/x-png': '.png',
+    'image/apng': '.png',
     'image/jpeg': '.jpg',
+    'image/jpg': '.jpg',
+    'image/pjpeg': '.jpg',
+    'image/jfif': '.jpg',
     'image/gif': '.gif',
     'image/webp': '.webp',
     'image/svg+xml': '.svg',
+    'image/heic': '.heic',
+    'image/heif': '.heif',
+    'image/avif': '.avif',
+    'image/bmp': '.bmp',
+    'image/x-ms-bmp': '.bmp',
+    'image/tiff': '.tiff',
     'audio/mpeg': '.mp3',
     'audio/mp3': '.mp3',
     'video/mp4': '.mp4',
     'audio/mp4': '.mp4',
+    'audio/x-m4a': '.m4a',
+    'audio/wav': '.wav',
+    'audio/ogg': '.ogg',
     'font/ttf': '.ttf',
     'font/otf': '.otf',
     'font/woff': '.woff',
     'font/woff2': '.woff2',
   };
-  return mimeMap[contentType.toLowerCase()] ?? '';
+  if (mimeMap[cleanMime]) {
+    return mimeMap[cleanMime];
+  }
+  if (buf && buf.length > 0) {
+    return detectImageExtensionFromBuffer(buf);
+  }
+  return '';
 }
 
 async function startServer(): Promise<void> {
@@ -225,26 +282,45 @@ async function startServer(): Promise<void> {
     return false;
   }
 
-  function sanitizeReviewImageExtension(filename: string, contentType: string): string {
+  function sanitizeReviewImageExtension(filename: string, contentType: string, buf?: Buffer): string {
     const extFromName = path.extname(filename).toLowerCase().replace(/[^a-z0-9.]/g, '');
-    const allowedImageExts = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp']);
+    const allowedImageExts = new Set([
+      '.png',
+      '.jpg',
+      '.jpeg',
+      '.jfif',
+      '.gif',
+      '.webp',
+      '.heic',
+      '.heif',
+      '.avif',
+      '.bmp',
+    ]);
     if (extFromName && allowedImageExts.has(extFromName)) {
       return extFromName;
     }
     const mime = contentType.split(';')[0].trim().toLowerCase();
     const mimeMap: Record<string, string> = {
       'image/png': '.png',
+      'image/x-png': '.png',
       'image/jpeg': '.jpg',
       'image/jpg': '.jpg',
+      'image/pjpeg': '.jpg',
       'image/gif': '.gif',
       'image/webp': '.webp',
+      'image/heic': '.heic',
+      'image/heif': '.heif',
+      'image/avif': '.avif',
+      'image/bmp': '.bmp',
     };
-    return mimeMap[mime] ?? '';
+    if (mimeMap[mime]) return mimeMap[mime];
+    if (buf && buf.length > 0) return detectImageExtensionFromBuffer(buf);
+    return '';
   }
 
   app.post(
     '/api/upload-review-photo',
-    express.raw({ type: '*/*', limit: '5mb' }),
+    express.raw({ type: '*/*', limit: '10mb' }),
     (req, res) => {
       if (!Buffer.isBuffer(req.body) || req.body.length === 0) {
         res.status(400).json({ error: 'Empty file' });
@@ -252,7 +328,7 @@ async function startServer(): Promise<void> {
       }
       const rawName = safeDecodeFileName(req.header('x-file-name'), 'review-photo');
       const contentType = req.header('content-type') || '';
-      const ext = sanitizeReviewImageExtension(rawName, contentType);
+      const ext = sanitizeReviewImageExtension(rawName, contentType, req.body);
       if (!ext) {
         res.status(400).json({ error: 'รองรับเฉพาะไฟล์รูปภาพ PNG, JPG, GIF หรือ WEBP' });
         return;
@@ -346,7 +422,7 @@ async function startServer(): Promise<void> {
       }
       const rawName = safeDecodeFileName(req.header('x-file-name'), 'file');
       const contentType = req.header('content-type') || '';
-      const ext = sanitizeExtension(rawName, contentType);
+      const ext = sanitizeExtension(rawName, contentType, req.body);
       if (!ext) {
         res.status(400).json({ error: 'Unsupported file format' });
         return;
@@ -361,6 +437,47 @@ async function startServer(): Promise<void> {
       res.json({ url: `/uploads/${filename}`, fileName: rawName });
     },
   );
+
+  app.post('/api/upload-base64', express.json({ limit: '25mb' }), (req, res) => {
+    if (!isValidAdminPin(req.header('x-admin-pin'))) {
+      res.status(401).json({ error: 'Unauthorized' });
+      return;
+    }
+    const body = req.body as Record<string, unknown> | undefined;
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      res.status(400).json({ error: 'Invalid payload' });
+      return;
+    }
+    const rawName = safeDecodeFileName(
+      typeof body.fileName === 'string' ? body.fileName : undefined,
+      'file',
+    );
+    const mimeType = typeof body.mimeType === 'string' ? body.mimeType : '';
+    const rawBase64 = typeof body.dataBase64 === 'string' ? body.dataBase64.trim() : '';
+    if (!rawBase64) {
+      res.status(400).json({ error: 'Empty file' });
+      return;
+    }
+    const stripped = rawBase64.includes(',') ? rawBase64.split(',').pop() || '' : rawBase64;
+    const buffer = Buffer.from(stripped, 'base64');
+    if (buffer.length === 0) {
+      res.status(400).json({ error: 'Empty file' });
+      return;
+    }
+    const ext = sanitizeExtension(rawName, mimeType, buffer);
+    if (!ext) {
+      res.status(400).json({ error: 'Unsupported file format' });
+      return;
+    }
+    const filename = `${Date.now()}-${crypto.randomBytes(6).toString('hex')}${ext}`;
+    const targetPath = path.resolve(UPLOADS_DIR, filename);
+    if (!targetPath.startsWith(RESOLVED_UPLOADS_DIR + path.sep)) {
+      res.status(400).json({ error: 'Invalid upload path' });
+      return;
+    }
+    fs.writeFileSync(targetPath, buffer);
+    res.json({ url: `/uploads/${filename}`, fileName: rawName });
+  });
 
   function buildZipBuffer(entries: { name: string; data: Buffer }[]): Buffer {
     const localParts: Buffer[] = [];
