@@ -58,23 +58,32 @@ export function HighlightViewerModal({ highlight, onClose }: HighlightViewerModa
         {/* Top story progress bars + header */}
         <div className="absolute inset-x-0 top-0 z-20 bg-gradient-to-b from-black/65 via-black/30 to-transparent px-3.5 pt-3 pb-6">
           {slides.length > 1 && (
-            <div className="mb-2.5 flex gap-1">
-              {slides.map((_, idx) => (
-                <button
-                  key={idx}
-                  type="button"
-                  onClick={() => setIndex(idx)}
-                  aria-label={`ภาพที่ ${idx + 1}`}
-                  className="h-1 flex-1 overflow-hidden rounded-full bg-white/30"
-                >
-                  <span
-                    className={`block h-full rounded-full transition-all duration-200 ${
-                      idx <= safeIdx ? 'w-full bg-white' : 'w-0 bg-white'
-                    }`}
-                  />
-                </button>
-              ))}
-            </div>
+            slides.length <= 24 ? (
+              <div className="mb-2.5 flex gap-[3px]">
+                {slides.map((_, idx) => (
+                  <button
+                    key={idx}
+                    type="button"
+                    onClick={() => setIndex(idx)}
+                    aria-label={`ภาพที่ ${idx + 1}`}
+                    className="h-1 flex-1 overflow-hidden rounded-full bg-white/30"
+                  >
+                    <span
+                      className={`block h-full rounded-full transition-all duration-200 ${
+                        idx <= safeIdx ? 'w-full bg-white' : 'w-0 bg-white'
+                      }`}
+                    />
+                  </button>
+                ))}
+              </div>
+            ) : (
+              <div className="mb-2.5 h-1.5 w-full overflow-hidden rounded-full bg-white/30">
+                <div
+                  className="h-full rounded-full bg-white transition-all duration-200"
+                  style={{ width: `${((safeIdx + 1) / slides.length) * 100}%` }}
+                />
+              </div>
+            )
           )}
 
           <div className="flex items-center justify-between gap-2">

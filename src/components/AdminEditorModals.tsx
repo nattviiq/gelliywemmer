@@ -15,6 +15,7 @@ import {
   ZoomIn,
 } from 'lucide-react';
 import {
+  optimizeImageForCloud,
   resolveCloudMediaUrl,
   useResolvedMediaUrl,
 } from '../services/cloudMedia.ts';
@@ -66,7 +67,7 @@ interface AdminEditorModalsProps {
   onDeleteSavedColor: (hex: string) => Promise<void>;
 }
 
-function readFileAsDataUrl(file: File): Promise<string> {
+function readBlobAsDataUrl(blob: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => {
@@ -77,38 +78,65 @@ function readFileAsDataUrl(file: File): Promise<string> {
       }
     };
     reader.onerror = () => reject(new Error('ไม่สามารถอ่านไฟล์ได้'));
-    reader.readAsDataURL(file);
+    reader.readAsDataURL(blob);
   });
 }
 
 async function uploadAdminFile(file: File, adminPin: string): Promise<{ url: string; fileName: string }> {
-  try {
-    const res = await fetch('/api/upload', {
-      method: 'POST',
-      headers: {
-        'Content-Type': file.type || 'application/octet-stream',
-        'x-file-name': encodeURIComponent(file.name),
-        'x-admin-pin': adminPin,
-      },
-      body: file,
-    });
-    const contentType = res.headers.get('content-type') || '';
-    if (contentType.includes('application/json')) {
-      const data = (await res.json()) as { url?: string; fileName?: string; error?: string };
-      if (res.ok && data.url) {
-        return { url: data.url, fileName: data.fileName || file.name };
+  const shouldOptimize =
+    file.type.startsWith('image/') &&
+    file.type !== 'image/gif' &&
+    file.type !== 'image/svg+xml' &&
+    file.size > 900 * 1024;
+  const prepared = shouldOptimize
+    ? await optimizeImageForCloud(file, file.name, 1600, 0.88)
+    : { blob: file, mimeType: file.type || 'application/octet-stream' };
+
+  const isExportedStatic = Boolean(
+    (window as unknown as { __EXPORTED_SITE_DATA__?: unknown }).__EXPORTED_SITE_DATA__,
+  );
+
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      const res = await fetch('/api/upload', {
+        method: 'POST',
+        headers: {
+          'Content-Type': prepared.mimeType || file.type || 'application/octet-stream',
+          'x-file-name': encodeURIComponent(file.name),
+          'x-admin-pin': adminPin,
+        },
+        body: prepared.blob,
+      });
+      const contentType = res.headers.get('content-type') || '';
+      if (contentType.includes('application/json')) {
+        const data = (await res.json()) as { url?: string; fileName?: string; error?: string };
+        if (res.ok && data.url) {
+          return { url: data.url, fileName: data.fileName || file.name };
+        }
+        if (res.status >= 400) {
+          throw new Error(data.error || 'อัปโหลดไฟล์ไม่สำเร็จ');
+        }
       }
-      if (res.status >= 400) {
-        throw new Error(data.error || 'อัปโหลดไฟล์ไม่สำเร็จ');
+      if (!res.ok) {
+        throw new Error('อัปโหลดไฟล์ไม่สำเร็จ');
       }
-    }
-  } catch (err) {
-    if (err instanceof Error && err.message !== 'Failed to fetch') {
-      throw err;
+    } catch (err) {
+      if (isExportedStatic) {
+        const dataUrl = await readBlobAsDataUrl(prepared.blob);
+        return { url: dataUrl, fileName: file.name };
+      }
+      const message = err instanceof Error ? err.message : '';
+      const isHttpError =
+        message.includes('อัปโหลด') ||
+        message.includes('Unsupported') ||
+        message.includes('Unauthorized') ||
+        message.includes('Empty');
+      if (isHttpError || attempt === 1) {
+        throw err instanceof Error ? err : new Error('อัปโหลดไฟล์ไม่สำเร็จ');
+      }
     }
   }
-  const dataUrl = await readFileAsDataUrl(file);
-  return { url: dataUrl, fileName: file.name };
+  throw new Error('อัปโหลดไฟล์ไม่สำเร็จ');
 }
 
 export function AdminEditorModals({
@@ -124,6 +152,8 @@ export function AdminEditorModals({
   onDeleteSavedColor,
 }: AdminEditorModalsProps) {
   const [uploading, setUploading] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState<{ current: number; total: number } | null>(null);
+  const [instantSavedNote, setInstantSavedNote] = useState('');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
   const [googleFontUrl, setGoogleFontUrl] = useState(config.font.sourceUrl || '');
@@ -151,6 +181,8 @@ export function AdminEditorModals({
       setGoogleFontUrl(config.font.sourceUrl || '');
       setGoogleFontFamily(config.font.family || '');
       setError('');
+      setUploadProgress(null);
+      setInstantSavedNote('');
       setConfirmDeleteHighlight(false);
       setConfirmDeleteFolder(false);
 
@@ -1404,30 +1436,95 @@ export function AdminEditorModals({
 
           const handleUploadMultipleHighlightImages = async (files: FileList | null) => {
             if (!files || files.length === 0) return;
+            const fileList = Array.from(files);
             setUploading(true);
             setError('');
-            try {
-              const uploadedUrls: string[] = [];
-              for (const file of Array.from(files)) {
-                const { url } = await uploadAdminFile(file, adminPin);
-                uploadedUrls.push(url);
+            setInstantSavedNote('');
+            setUploadProgress({ current: 0, total: fileList.length });
+
+            let uploadedCount = 0;
+            let savedTotalCount = 0;
+            const failedNames: string[] = [];
+
+            const commitBatchUrls = async (batchUrls: string[]) => {
+              if (batchUrls.length === 0) return true;
+              let committedSnapshot: SiteConfig | null = null;
+              const ok = await onCommitSave((prev) => {
+                const updated: SiteConfig = {
+                  ...prev,
+                  highlights: (prev.highlights || []).map((h) => {
+                    if (h.id !== currentHl.id) return h;
+                    const nextImages = [...h.images, ...batchUrls];
+                    return {
+                      ...h,
+                      coverUrl: h.coverUrl || batchUrls[0] || '',
+                      images: nextImages,
+                    };
+                  }),
+                };
+                committedSnapshot = updated;
+                return updated;
+              });
+              if (ok && committedSnapshot) {
+                snapshotRef.current = JSON.parse(JSON.stringify(committedSnapshot)) as SiteConfig;
+                savedTotalCount += batchUrls.length;
               }
-              onUpdateDraft((prev) => ({
-                ...prev,
-                highlights: (prev.highlights || []).map((h) => {
-                  if (h.id !== currentHl.id) return h;
-                  const nextImages = [...h.images, ...uploadedUrls];
-                  return {
-                    ...h,
-                    coverUrl: h.coverUrl || uploadedUrls[0] || '',
-                    images: nextImages,
-                  };
-                }),
-              }));
+              return ok;
+            };
+
+            try {
+              const SAVE_BATCH_SIZE = 8;
+              const CONCURRENCY = 3;
+
+              for (let batchStart = 0; batchStart < fileList.length; batchStart += SAVE_BATCH_SIZE) {
+                const batchFiles = fileList.slice(batchStart, batchStart + SAVE_BATCH_SIZE);
+                const batchResults: (string | null)[] = new Array(batchFiles.length).fill(null);
+                let nextIndex = 0;
+
+                const worker = async () => {
+                  while (nextIndex < batchFiles.length) {
+                    const currentIdx = nextIndex;
+                    nextIndex += 1;
+                    const file = batchFiles[currentIdx];
+                    try {
+                      const { url } = await uploadAdminFile(file, adminPin);
+                      batchResults[currentIdx] = url;
+                    } catch {
+                      failedNames.push(file.name);
+                    } finally {
+                      uploadedCount += 1;
+                      setUploadProgress({ current: uploadedCount, total: fileList.length });
+                    }
+                  }
+                };
+
+                const workerCount = Math.min(CONCURRENCY, batchFiles.length);
+                await Promise.all(Array.from({ length: workerCount }, () => worker()));
+
+                const batchUrls = batchResults.filter((u): u is string => Boolean(u));
+                if (batchUrls.length > 0) {
+                  const ok = await commitBatchUrls(batchUrls);
+                  if (!ok) {
+                    setError('อัปโหลดภาพแล้ว แต่บันทึกไม่สำเร็จ กรุณากด "บันทึกจริง" อีกครั้ง');
+                    break;
+                  }
+                }
+              }
+
+              if (savedTotalCount > 0) {
+                setInstantSavedNote(`เพิ่มและบันทึกทันทีแล้ว (+${savedTotalCount} รูป)`);
+              }
+              if (failedNames.length > 0) {
+                const sample = failedNames.slice(0, 3).join(', ');
+                setError(
+                  `มีไฟล์ที่อัปโหลดไม่สำเร็จ ${failedNames.length} รูป (${sample}${failedNames.length > 3 ? '...' : ''})`,
+                );
+              }
             } catch (err) {
               setError(err instanceof Error ? err.message : 'อัปโหลดภาพไม่สำเร็จ');
             } finally {
               setUploading(false);
+              setUploadProgress(null);
             }
           };
 
@@ -1523,9 +1620,9 @@ export function AdminEditorModals({
 
               {/* Story photos inside highlight */}
               <div className="rounded-2xl border border-pink-100 bg-[#FFF9FB] p-3">
-                <div className="mb-2 flex items-center justify-between">
-                  <span className="text-xs font-semibold text-[#6D3B4E]">
-                    ภาพในไฮไลท์ ({currentHl.images.length} รูป)
+                <div className="mb-2 flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-[#6D3B4E] tabular-nums">
+                    ภาพในไฮไลท์ ({currentHl.images.length} รูป · ไม่จำกัด)
                   </span>
                   <input
                     ref={highlightGalleryInputRef}
@@ -1540,27 +1637,37 @@ export function AdminEditorModals({
                   />
                   <button
                     type="button"
-                    disabled={uploading}
+                    disabled={uploading || saving}
                     onClick={() => highlightGalleryInputRef.current?.click()}
-                    className="inline-flex items-center gap-1 rounded-xl border border-pink-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-[#6D3B4E] hover:bg-pink-50"
+                    className="inline-flex shrink-0 items-center gap-1 rounded-xl border border-pink-200 bg-white px-2.5 py-1.5 text-xs font-semibold text-[#6D3B4E] hover:bg-pink-50 disabled:opacity-60"
                   >
                     <Plus className="h-3.5 w-3.5 text-[#DF749D]" />
-                    {uploading ? 'กำลังอัปโหลด...' : 'เพิ่มภาพ'}
+                    {uploading && uploadProgress
+                      ? `กำลังอัปโหลด (${uploadProgress.current}/${uploadProgress.total})...`
+                      : uploading
+                        ? 'กำลังอัปโหลด...'
+                        : 'เพิ่มภาพ'}
                   </button>
                 </div>
+
+                {instantSavedNote && (
+                  <p className="mb-2 rounded-xl border border-pink-200 bg-white px-2.5 py-1.5 text-center text-[11px] font-semibold text-[#D65F8D]">
+                    {instantSavedNote}
+                  </p>
+                )}
 
                 {currentHl.images.length === 0 ? (
                   <button
                     type="button"
-                    disabled={uploading}
+                    disabled={uploading || saving}
                     onClick={() => highlightGalleryInputRef.current?.click()}
                     className="flex w-full flex-col items-center justify-center gap-1 rounded-xl border border-dashed border-pink-200 bg-white py-5 text-xs text-[#9B6B7D] hover:bg-pink-50/50"
                   >
                     <ImagePlus className="h-5 w-5 text-[#DF749D]" />
-                    <span>แตะเพื่อเพิ่มรูปภาพในไฮไลท์ (เลือกได้หลายรูป)</span>
+                    <span>แตะเพื่อเพิ่มรูปภาพในไฮไลท์ (ไม่จำกัด · เพิ่มเสร็จบันทึกทันที)</span>
                   </button>
                 ) : (
-                  <div className="grid grid-cols-3 gap-2">
+                  <div className="lace-scroll grid max-h-[340px] grid-cols-3 gap-2 overflow-y-auto pr-1">
                     {currentHl.images.map((imgUrl, idx) => (
                       <div
                         key={`${imgUrl}-${idx}`}
@@ -1598,7 +1705,8 @@ export function AdminEditorModals({
               </div>
 
               {/* Delete highlight */}
-              {target.highlightId !== 'new' && (
+              {(target.highlightId !== 'new' ||
+                (snapshotRef.current?.highlights || []).some((h) => h.id === currentHl.id)) && (
                 <div className="flex justify-end">
                   {confirmDeleteHighlight ? (
                     <div className="flex items-center gap-2">
