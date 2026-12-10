@@ -1,7 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import type { User } from 'firebase/auth';
 import {
-  Cloud,
   Eye,
   ImagePlus,
   Music,
@@ -16,10 +14,8 @@ import {
   X,
   ZoomIn,
 } from 'lucide-react';
-import { auth } from '../firebase.ts';
 import {
   resolveCloudMediaUrl,
-  uploadBlobToFirestoreMedia,
   useResolvedMediaUrl,
 } from '../services/cloudMedia.ts';
 import type {
@@ -61,8 +57,6 @@ interface AdminEditorModalsProps {
   target: AdminEditorTarget | null;
   config: SiteConfig;
   adminPin: string;
-  firebaseUser?: User | null;
-  onConnectGoogle?: () => Promise<User | null>;
   onClose: () => void;
   onMinimizeForPreview: (resumeTarget: AdminEditorTarget) => void;
   onUpdateDraft: (updater: (prev: SiteConfig) => SiteConfig) => void;
@@ -88,10 +82,6 @@ function readFileAsDataUrl(file: File): Promise<string> {
 }
 
 async function uploadAdminFile(file: File, adminPin: string): Promise<{ url: string; fileName: string }> {
-  const currentUser = auth.currentUser;
-  if (currentUser?.emailVerified && currentUser.email === 'nattanichaachi@gmail.com') {
-    return uploadBlobToFirestoreMedia(file, file.name);
-  }
   try {
     const res = await fetch('/api/upload', {
       method: 'POST',
@@ -108,12 +98,12 @@ async function uploadAdminFile(file: File, adminPin: string): Promise<{ url: str
       if (res.ok && data.url) {
         return { url: data.url, fileName: data.fileName || file.name };
       }
-      if (res.status === 401) {
-        throw new Error(data.error || 'ไม่มีสิทธิ์เข้าถึง');
+      if (res.status >= 400) {
+        throw new Error(data.error || 'อัปโหลดไฟล์ไม่สำเร็จ');
       }
     }
   } catch (err) {
-    if (err instanceof Error && err.message === 'ไม่มีสิทธิ์เข้าถึง') {
+    if (err instanceof Error && err.message !== 'Failed to fetch') {
       throw err;
     }
   }
@@ -125,8 +115,6 @@ export function AdminEditorModals({
   target,
   config,
   adminPin,
-  firebaseUser,
-  onConnectGoogle,
   onClose,
   onMinimizeForPreview,
   onUpdateDraft,
@@ -247,11 +235,6 @@ export function AdminEditorModals({
 
   if (!target) return null;
 
-  const isCloudOwner = Boolean(
-    (firebaseUser || auth.currentUser)?.emailVerified &&
-      (firebaseUser || auth.currentUser)?.email === 'nattanichaachi@gmail.com',
-  );
-
   const handleCancel = () => {
     if (saving || uploading) return;
     if (snapshotRef.current) {
@@ -265,13 +248,6 @@ export function AdminEditorModals({
     setSaving(true);
     setError('');
     try {
-      if (!isCloudOwner && onConnectGoogle) {
-        const connected = await onConnectGoogle();
-        if (!connected) {
-          setError('กรุณาเชื่อมต่อ Google เจ้าของร้าน (nattanichaachi@gmail.com) เพื่อบันทึกถาวร');
-          return;
-        }
-      }
       const ok = await onCommitSave((prev) => {
         if (target.kind === 'font') {
           const trimmedFamily = googleFontFamily.trim();
@@ -1633,13 +1609,6 @@ export function AdminEditorModals({
                           setSaving(true);
                           setError('');
                           try {
-                            if (!isCloudOwner && onConnectGoogle) {
-                              const connected = await onConnectGoogle();
-                              if (!connected) {
-                                setError('กรุณาเชื่อมต่อ Google (nattanichaachi@gmail.com) เพื่อลบถาวร');
-                                return;
-                              }
-                            }
                             const ok = await onCommitSave((prev) => ({
                               ...prev,
                               highlights: (prev.highlights || []).filter(
@@ -1959,13 +1928,6 @@ export function AdminEditorModals({
                           setSaving(true);
                           setError('');
                           try {
-                            if (!isCloudOwner && onConnectGoogle) {
-                              const connected = await onConnectGoogle();
-                              if (!connected) {
-                                setError('กรุณาเชื่อมต่อ Google (nattanichaachi@gmail.com) เพื่อลบถาวร');
-                                return;
-                              }
-                            }
                             const ok = await onCommitSave((prev) => ({
                               ...prev,
                               contactFolders: (prev.contactFolders || []).filter(
@@ -2008,22 +1970,6 @@ export function AdminEditorModals({
             </div>
           );
         })()}
-
-        {!isCloudOwner && onConnectGoogle && (
-          <div className="mt-4 flex flex-col gap-2 rounded-2xl border border-pink-200 bg-[#FFF8FA] p-3 text-center">
-            <p className="text-xs font-medium text-[#7B445A]">
-              เชื่อมต่อบัญชี Google เจ้าของร้านเพื่อบันทึกข้อมูลลงฐานข้อมูลถาวร
-            </p>
-            <button
-              type="button"
-              onClick={() => void onConnectGoogle()}
-              className="inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl border border-pink-300 bg-white px-3 text-xs font-semibold text-[#6D3B4E] shadow-2xs hover:bg-pink-50"
-            >
-              <Cloud className="h-3.5 w-3.5 text-[#DF749D]" />
-              เชื่อมต่อ Google (nattanichaachi@gmail.com)
-            </button>
-          </div>
-        )}
 
         {error && (
           <p className="mt-3 text-center text-xs font-medium text-rose-500" role="alert">

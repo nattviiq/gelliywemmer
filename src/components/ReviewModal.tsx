@@ -1,8 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Heart, ImagePlus, X } from 'lucide-react';
-import { compressReviewPhotoDataUrl } from '../services/cloudMedia.ts';
-import { createCloudReview } from '../services/firestoreStore.ts';
-import type { ReviewItem } from '../types.ts';
+import { compressReviewPhotoDataUrl, optimizeImageForCloud } from '../services/cloudMedia.ts';
+import type { ReviewItem, SiteDataResponse } from '../types.ts';
+import { formatCreditDate } from '../utils/dateFormat.ts';
 
 interface ReviewModalProps {
   open: boolean;
@@ -40,8 +40,34 @@ export function ReviewModal({ open, onClose, onSubmitted }: ReviewModalProps) {
     setError('');
     setUploadingPhoto(true);
     try {
+      const optimized = await optimizeImageForCloud(file, file.name, 1080, 0.85);
+      try {
+        const res = await fetch('/api/upload-review-photo', {
+          method: 'POST',
+          headers: {
+            'Content-Type': optimized.mimeType || file.type || 'image/jpeg',
+            'x-file-name': encodeURIComponent(file.name),
+          },
+          body: optimized.blob,
+        });
+        const ct = res.headers.get('content-type') || '';
+        if (ct.includes('application/json')) {
+          const data = (await res.json()) as { url?: string; error?: string };
+          if (res.ok && data.url) {
+            setPhotoUrl(data.url);
+            return;
+          }
+          if (!res.ok) {
+            setError(data.error || 'อัปโหลดรูปไม่สำเร็จ');
+            return;
+          }
+        }
+      } catch {
+        // Fallback to compressed inline dataUrl in static offline exports
+      }
+
       const dataUrl = await compressReviewPhotoDataUrl(file);
-      if (dataUrl.length > 590000) {
+      if (dataUrl.length > 780000) {
         setError('ไฟล์รูปมีขนาดใหญ่เกินไป กรุณาเลือกรูปขนาดเล็กลง');
         return;
       }
@@ -63,18 +89,69 @@ export function ReviewModal({ open, onClose, onSubmitted }: ReviewModalProps) {
 
     setSubmitting(true);
     setError('');
+    const payload = {
+      hearts,
+      name: name.trim(),
+      review: review.trim(),
+      ...(photoUrl ? { photoUrl } : {}),
+    };
+
     try {
-      const created = await createCloudReview({
-        hearts,
-        name: name.trim(),
-        review: review.trim(),
-        ...(photoUrl ? { photoUrl } : {}),
+      const res = await fetch('/api/reviews', {
+        method: 'POST',
+        cache: 'no-store',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
       });
-      onSubmitted((prev) => [created, ...prev]);
-      onClose();
+      const ct = res.headers.get('content-type') || '';
+      if (res.ok && ct.includes('application/json')) {
+        const data = (await res.json()) as { item?: ReviewItem; reviews?: ReviewItem[] };
+        if (Array.isArray(data.reviews)) {
+          onSubmitted(data.reviews);
+          onClose();
+          return;
+        }
+        if (data.item) {
+          onSubmitted((prev) => [data.item!, ...prev]);
+          onClose();
+          return;
+        }
+      }
+      if (res.status >= 400 && ct.includes('application/json')) {
+        const errData = (await res.json()) as { error?: string };
+        throw new Error(errData.error || 'บันทึกเครดิตไม่สำเร็จ');
+      }
+      throw new Error('Server unavailable');
     } catch (err) {
+      const isExported = Boolean(
+        (window as unknown as { __EXPORTED_SITE_DATA__?: SiteDataResponse }).__EXPORTED_SITE_DATA__,
+      );
+      if (isExported) {
+        const now = new Date();
+        const created: ReviewItem = {
+          id: `rev_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+          name: payload.name,
+          hearts: payload.hearts,
+          review: payload.review,
+          ...(payload.photoUrl ? { photoUrl: payload.photoUrl } : {}),
+          createdAt: now.toISOString(),
+          dateLabel: formatCreditDate(now),
+        };
+        onSubmitted((prev) => {
+          const next = [created, ...prev];
+          try {
+            localStorage.setItem('pink_lace_static_reviews', JSON.stringify(next));
+          } catch {
+            // Ignore quota errors
+          }
+          return next;
+        });
+        onClose();
+        return;
+      }
+
       setError(
-        err instanceof Error && !err.message.startsWith('{')
+        err instanceof Error && err.message !== 'Server unavailable'
           ? err.message
           : 'บันทึกเครดิตไม่สำเร็จ กรุณาลองใหม่อีกครั้ง',
       );

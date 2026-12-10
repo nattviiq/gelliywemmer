@@ -6,14 +6,11 @@ import {
   getDocs,
   limit,
   query,
-  serverTimestamp,
   where,
-  writeBatch,
 } from 'firebase/firestore';
-import { OperationType, auth, db, handleFirestoreError } from '../firebase.ts';
+import { OperationType, db, handleFirestoreError } from '../firebase.ts';
 
 const MEDIA_PREFIX = 'media://';
-const CHUNK_CHAR_SIZE = 600000;
 const DB_NAME = 'pink_lace_media_cache_v1';
 const STORE_NAME = 'assets';
 
@@ -163,123 +160,11 @@ export async function compressReviewPhotoDataUrl(file: File): Promise<string> {
   return `data:${optimized.mimeType || 'image/jpeg'};base64,${base64}`;
 }
 
-export async function uploadBlobToFirestoreMedia(
-  rawBlob: Blob,
-  fileName: string,
-): Promise<{ url: string; fileName: string }> {
-  const uid = auth.currentUser?.uid;
-  if (!uid) {
-    throw new Error('กรุณาเชื่อมต่อบัญชี Google เจ้าของร้านก่อนอัปโหลดไฟล์ถาวร');
-  }
-
-  const { blob, mimeType } = await optimizeImageForCloud(rawBlob, fileName);
-  const buffer = await blob.arrayBuffer();
-  const base64 = arrayBufferToBase64(buffer);
-
-  const chunks: string[] = [];
-  for (let offset = 0; offset < base64.length; offset += CHUNK_CHAR_SIZE) {
-    chunks.push(base64.slice(offset, offset + CHUNK_CHAR_SIZE));
-  }
-  if (chunks.length === 0) {
-    throw new Error('ไฟล์ว่างเปล่า');
-  }
-  if (chunks.length > 100) {
-    throw new Error('ไฟล์มีขนาดใหญ่เกินไป (สูงสุดประมาณ 35 MB)');
-  }
-
-  const mediaId = `med_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
-  const mediaPath = `media_files/${mediaId}`;
-
-  try {
-    const metaBatch = writeBatch(db);
-    metaBatch.set(doc(db, 'media_files', mediaId), {
-      id: mediaId,
-      fileName: fileName.slice(0, 255),
-      mimeType: mimeType.slice(0, 128),
-      totalChunks: chunks.length,
-      byteLength: buffer.byteLength,
-      ownerUid: uid,
-      createdAt: serverTimestamp(),
-    });
-    await metaBatch.commit();
-  } catch (error) {
-    handleFirestoreError(error, OperationType.CREATE, mediaPath);
-  }
-
-  // Write chunks in batches of up to 8 chunks to stay safely within Firestore batch limits
-  for (let start = 0; start < chunks.length; start += 8) {
-    const batch = writeBatch(db);
-    const slice = chunks.slice(start, start + 8);
-    slice.forEach((chunkData, idx) => {
-      const chunkIndex = start + idx;
-      const chunkId = `c_${chunkIndex}`;
-      batch.set(doc(db, 'media_files', mediaId, 'chunks', chunkId), {
-        mediaId,
-        index: chunkIndex,
-        data: chunkData,
-      });
-    });
-    try {
-      await batch.commit();
-    } catch (error) {
-      handleFirestoreError(error, OperationType.CREATE, `${mediaPath}/chunks`);
-    }
-  }
-
-  const resolvedBlob = new Blob([buffer], { type: mimeType });
-  const objectUrl = URL.createObjectURL(resolvedBlob);
-  memoryUrlCache.set(mediaId, objectUrl);
-  void setCachedBlob(mediaId, resolvedBlob);
-
-  return { url: `${MEDIA_PREFIX}${mediaId}`, fileName };
-}
-
-function dataUrlToBlob(dataUrl: string): Blob | null {
-  const commaIdx = dataUrl.indexOf(',');
-  if (commaIdx === -1) return null;
-  const header = dataUrl.slice(5, commaIdx);
-  const body = dataUrl.slice(commaIdx + 1);
-  const semiIdx = header.indexOf(';');
-  const mime = semiIdx === -1 ? header : header.slice(0, semiIdx);
-  const isBase64 = header.includes(';base64');
-  try {
-    if (isBase64) {
-      const bytes = base64ToUint8Array(body);
-      return new Blob([bytes.buffer as ArrayBuffer], { type: mime || 'application/octet-stream' });
-    }
-    return new Blob([decodeURIComponent(body)], { type: mime || 'text/plain' });
-  } catch {
-    return null;
-  }
-}
-
 export async function migrateUrlToCloudMedia(
   url: string,
-  fallbackName = 'asset',
+  _fallbackName?: string,
 ): Promise<string> {
-  if (!url || isCloudMediaUrl(url) || /^https?:\/\//i.test(url)) {
-    return url;
-  }
-  if (!auth.currentUser) {
-    return url;
-  }
-
-  try {
-    let blob: Blob | null = null;
-    if (url.startsWith('data:')) {
-      blob = dataUrlToBlob(url);
-    }
-    if (!blob) {
-      const res = await fetch(url);
-      if (!res.ok) return url;
-      blob = await res.blob();
-    }
-    const cleanName = fallbackName.slice(0, 80);
-    const uploaded = await uploadBlobToFirestoreMedia(blob, cleanName);
-    return uploaded.url;
-  } catch {
-    return url;
-  }
+  return url;
 }
 
 export async function resolveCloudMediaUrl(url: string): Promise<string> {

@@ -6,12 +6,14 @@ import zlib from 'node:zlib';
 import express from 'express';
 import { DEFAULT_SITE_CONFIG } from './src/defaultConfig.ts';
 import type { ReviewItem, SiteConfig } from './src/types.ts';
+import { formatCreditDate } from './src/utils/dateFormat.ts';
 
-const ADMIN_PIN = '2536';
+const ADMIN_PIN = process.env.ADMIN_PIN?.trim() || '2536';
 const PORT = Number(process.env.PORT) || 3000;
 const ROOT_DIR = process.cwd();
 const DATA_DIR = path.join(ROOT_DIR, 'data');
 const UPLOADS_DIR = path.join(DATA_DIR, 'uploads');
+const RESOLVED_UPLOADS_DIR = path.resolve(UPLOADS_DIR);
 const STORE_PATH = path.join(DATA_DIR, 'store.json');
 
 function isValidAdminPin(pin: unknown): boolean {
@@ -214,6 +216,107 @@ async function startServer(): Promise<void> {
     res.json(nextStore);
   });
 
+  function isValidReviewPhotoUrl(value: unknown): value is string {
+    if (typeof value !== 'string') return false;
+    const trimmed = value.trim();
+    if (!trimmed || trimmed.length > 800000) return false;
+    if (/^\/uploads\/[a-zA-Z0-9._-]+$/.test(trimmed)) return true;
+    if (/^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/i.test(trimmed)) return true;
+    return false;
+  }
+
+  function sanitizeReviewImageExtension(filename: string, contentType: string): string {
+    const extFromName = path.extname(filename).toLowerCase().replace(/[^a-z0-9.]/g, '');
+    const allowedImageExts = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp']);
+    if (extFromName && allowedImageExts.has(extFromName)) {
+      return extFromName;
+    }
+    const mime = contentType.split(';')[0].trim().toLowerCase();
+    const mimeMap: Record<string, string> = {
+      'image/png': '.png',
+      'image/jpeg': '.jpg',
+      'image/jpg': '.jpg',
+      'image/gif': '.gif',
+      'image/webp': '.webp',
+    };
+    return mimeMap[mime] ?? '';
+  }
+
+  app.post(
+    '/api/upload-review-photo',
+    express.raw({ type: '*/*', limit: '5mb' }),
+    (req, res) => {
+      if (!Buffer.isBuffer(req.body) || req.body.length === 0) {
+        res.status(400).json({ error: 'Empty file' });
+        return;
+      }
+      const rawName = safeDecodeFileName(req.header('x-file-name'), 'review-photo');
+      const contentType = req.header('content-type') || '';
+      const ext = sanitizeReviewImageExtension(rawName, contentType);
+      if (!ext) {
+        res.status(400).json({ error: 'รองรับเฉพาะไฟล์รูปภาพ PNG, JPG, GIF หรือ WEBP' });
+        return;
+      }
+      const filename = `rev-${Date.now()}-${crypto.randomBytes(6).toString('hex')}${ext}`;
+      const targetPath = path.resolve(UPLOADS_DIR, filename);
+      if (!targetPath.startsWith(RESOLVED_UPLOADS_DIR + path.sep)) {
+        res.status(400).json({ error: 'Invalid upload path' });
+        return;
+      }
+      fs.writeFileSync(targetPath, req.body);
+      res.json({ url: `/uploads/${filename}`, fileName: rawName });
+    },
+  );
+
+  app.post('/api/reviews', express.json({ limit: '2mb' }), (req, res) => {
+    const body = req.body as Record<string, unknown> | undefined;
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      res.status(400).json({ error: 'Invalid payload' });
+      return;
+    }
+
+    const name = typeof body.name === 'string' ? body.name.trim().slice(0, 80) : '';
+    const review = typeof body.review === 'string' ? body.review.trim().slice(0, 1000) : '';
+    if (!name || !review) {
+      res.status(400).json({ error: 'กรุณากรอก name และ review ให้ครบ' });
+      return;
+    }
+
+    const rawHearts = Number(body.hearts);
+    const hearts = Number.isFinite(rawHearts)
+      ? Math.min(5, Math.max(1, Math.round(rawHearts)))
+      : 5;
+
+    let photoUrl: string | undefined;
+    if (body.photoUrl !== undefined && body.photoUrl !== '') {
+      if (!isValidReviewPhotoUrl(body.photoUrl)) {
+        res.status(400).json({ error: 'รูปแบบรูปภาพไม่ถูกต้อง' });
+        return;
+      }
+      photoUrl = body.photoUrl.trim();
+    }
+
+    const now = new Date();
+    const item: ReviewItem = {
+      id: `rev_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`,
+      name,
+      hearts,
+      review,
+      ...(photoUrl ? { photoUrl } : {}),
+      createdAt: now.toISOString(),
+      dateLabel: formatCreditDate(now),
+    };
+
+    const store = readStore();
+    const updatedReviews = [item, ...store.reviews];
+    writeStore({
+      config: store.config,
+      reviews: updatedReviews,
+    });
+
+    res.status(201).json({ item, reviews: updatedReviews });
+  });
+
   app.delete('/api/reviews/:id', (req, res) => {
     if (!isValidAdminPin(req.header('x-admin-pin'))) {
       res.status(401).json({ error: 'Unauthorized' });
@@ -249,7 +352,11 @@ async function startServer(): Promise<void> {
         return;
       }
       const filename = `${Date.now()}-${crypto.randomBytes(6).toString('hex')}${ext}`;
-      const targetPath = path.join(UPLOADS_DIR, filename);
+      const targetPath = path.resolve(UPLOADS_DIR, filename);
+      if (!targetPath.startsWith(RESOLVED_UPLOADS_DIR + path.sep)) {
+        res.status(400).json({ error: 'Invalid upload path' });
+        return;
+      }
       fs.writeFileSync(targetPath, req.body);
       res.json({ url: `/uploads/${filename}`, fileName: rawName });
     },

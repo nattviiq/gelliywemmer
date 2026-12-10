@@ -1,8 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
 import {
   Check,
-  Cloud,
   Download,
   ExternalLink,
   Eye,
@@ -32,13 +30,10 @@ import { MusicPlayer } from './components/MusicPlayer.tsx';
 import { PinModal } from './components/PinModal.tsx';
 import { ReviewModal } from './components/ReviewModal.tsx';
 import { DEFAULT_SITE_CONFIG } from './defaultConfig.ts';
-import { auth, googleProvider } from './firebase.ts';
 import { useResolvedMediaUrl } from './services/cloudMedia.ts';
-import { deleteCloudReview, loadCloudSiteData, saveCloudSiteData } from './services/firestoreStore.ts';
+import { loadCloudSiteData } from './services/firestoreStore.ts';
 import type { ReviewItem, SiteConfig, SiteDataResponse } from './types.ts';
 import { formatCreditDate } from './utils/dateFormat.ts';
-
-const OWNER_ADMIN_EMAIL = 'nattanichaachi@gmail.com';
 
 function normalizeExternalUrl(raw: string): string {
   const trimmed = raw.trim();
@@ -56,10 +51,6 @@ export default function App() {
   const [pinModalOpen, setPinModalOpen] = useState(false);
   const [adminPin, setAdminPin] = useState<string | null>(null);
   const isAdmin = adminPin !== null;
-  const [firebaseUser, setFirebaseUser] = useState<User | null>(() => auth.currentUser);
-  const isCloudOwner = Boolean(
-    firebaseUser?.emailVerified && firebaseUser.email === OWNER_ADMIN_EMAIL,
-  );
 
   const [reviewModalOpen, setReviewModalOpen] = useState(false);
   const [editorTarget, setEditorTarget] = useState<AdminEditorTarget | null>(null);
@@ -76,7 +67,6 @@ export default function App() {
   const [savingDock, setSavingDock] = useState(false);
   const configRef = React.useRef<SiteConfig>(DEFAULT_SITE_CONFIG);
   const draftRef = React.useRef<SiteConfig | null>(null);
-  const lastCloudConfigRef = React.useRef<SiteConfig | null>(null);
   const saveDirtyRef = React.useRef(false);
   const saveRunningPromiseRef = React.useRef<Promise<boolean> | null>(null);
   const feedbackTimerRef = React.useRef<number | null>(null);
@@ -111,60 +101,11 @@ export default function App() {
   }, [draftConfig]);
 
   useEffect(() => {
-    const unsubscribe = onAuthStateChanged(auth, (user) => {
-      setFirebaseUser(user);
-    });
-    return () => unsubscribe();
-  }, []);
-
-  const handleConnectGoogle = useCallback(async (): Promise<User | null> => {
-    try {
-      const current = auth.currentUser;
-      if (current?.emailVerified && current.email === OWNER_ADMIN_EMAIL) {
-        setFirebaseUser(current);
-        return current;
-      }
-      if (current) {
-        await signOut(auth);
-      }
-      const cred = await signInWithPopup(auth, googleProvider);
-      if (cred.user.email !== OWNER_ADMIN_EMAIL || !cred.user.emailVerified) {
-        await signOut(auth);
-        setFirebaseUser(null);
-        showFeedback(`กรุณาใช้บัญชี ${OWNER_ADMIN_EMAIL}`);
-        return null;
-      }
-      setFirebaseUser(cred.user);
-      showFeedback('เชื่อมต่อ Google สำเร็จแล้ว');
-      return cred.user;
-    } catch {
-      showFeedback('ยกเลิกการเชื่อมต่อ Google');
-      return null;
-    }
-  }, [showFeedback]);
-
-  useEffect(() => {
     let active = true;
     const exported = (window as unknown as { __EXPORTED_SITE_DATA__?: SiteDataResponse })
       .__EXPORTED_SITE_DATA__;
 
     async function bootstrap() {
-      let cloudReviews: ReviewItem[] = [];
-      try {
-        const cloud = await loadCloudSiteData();
-        if (!active) return;
-        cloudReviews = cloud.reviews;
-        if (cloud.exists) {
-          lastCloudConfigRef.current = cloud.config;
-          configRef.current = cloud.config;
-          setConfig(cloud.config);
-          setReviews(cloud.reviews);
-          return;
-        }
-      } catch {
-        // Fallback to local Express / static data below
-      }
-
       if (exported?.config && active) {
         let resolvedConfig = exported.config;
         let resolvedReviews = Array.isArray(exported.reviews) ? exported.reviews : [];
@@ -178,7 +119,7 @@ export default function App() {
         }
         configRef.current = resolvedConfig;
         setConfig(resolvedConfig);
-        setReviews(cloudReviews.length > 0 ? cloudReviews : resolvedReviews);
+        setReviews(resolvedReviews);
         return;
       }
 
@@ -194,30 +135,45 @@ export default function App() {
           configRef.current = data.config;
           setConfig(data.config);
         }
-        if (cloudReviews.length > 0) {
-          setReviews(cloudReviews);
-        } else if (Array.isArray(data?.reviews)) {
+        if (Array.isArray(data?.reviews)) {
           setReviews(data.reviews);
         }
+        return;
       } catch {
-        if (!active) return;
+        // Fallback to localStorage or read-only cloud snapshot when offline
+      }
+
+      if (!active) return;
+      let loadedLocal = false;
+      try {
+        const localCfg = localStorage.getItem('pink_lace_static_config');
+        const localRev = localStorage.getItem('pink_lace_static_reviews');
+        if (localCfg) {
+          const parsed = JSON.parse(localCfg) as SiteConfig;
+          configRef.current = parsed;
+          setConfig(parsed);
+          loadedLocal = true;
+        }
+        if (localRev) {
+          setReviews(JSON.parse(localRev) as ReviewItem[]);
+        }
+      } catch {
+        // Ignore storage errors
+      }
+
+      if (!loadedLocal) {
         try {
-          const localCfg = localStorage.getItem('pink_lace_static_config');
-          const localRev = localStorage.getItem('pink_lace_static_reviews');
-          if (localCfg) {
-            const parsed = JSON.parse(localCfg) as SiteConfig;
-            configRef.current = parsed;
-            setConfig(parsed);
+          const cloud = await loadCloudSiteData();
+          if (!active) return;
+          if (cloud.exists) {
+            configRef.current = cloud.config;
+            setConfig(cloud.config);
           }
-          if (cloudReviews.length > 0) {
-            setReviews(cloudReviews);
-          } else if (localRev) {
-            setReviews(JSON.parse(localRev) as ReviewItem[]);
+          if (cloud.reviews.length > 0) {
+            setReviews(cloud.reviews);
           }
         } catch {
-          if (cloudReviews.length > 0) {
-            setReviews(cloudReviews);
-          }
+          // Ignore fallback errors
         }
       }
     }
@@ -289,28 +245,6 @@ export default function App() {
             saveDirtyRef.current = false;
             const payload = configRef.current;
 
-            const currentOwner = auth.currentUser;
-            const hasCloudOwner = Boolean(
-              currentOwner?.emailVerified && currentOwner.email === OWNER_ADMIN_EMAIL,
-            );
-
-            if (hasCloudOwner) {
-              try {
-                const syncedConfig = await saveCloudSiteData(payload, lastCloudConfigRef.current);
-                lastCloudConfigRef.current = syncedConfig;
-                if (!saveDirtyRef.current && JSON.stringify(syncedConfig) !== JSON.stringify(payload)) {
-                  configRef.current = syncedConfig;
-                  setConfig(syncedConfig);
-                }
-                lastOk = true;
-                showFeedback('บันทึกถาวรแล้ว');
-              } catch {
-                lastOk = false;
-                showFeedback('บันทึกถาวรไม่สำเร็จ กรุณาลองอีกครั้ง');
-              }
-            }
-
-            // Best-effort secondary mirror to local Express server / browser cache
             try {
               const res = await fetch('/api/site', {
                 method: 'PUT',
@@ -319,30 +253,24 @@ export default function App() {
                   'Content-Type': 'application/json',
                   'x-admin-pin': pin,
                 },
-                body: JSON.stringify(lastCloudConfigRef.current || payload),
+                body: JSON.stringify(payload),
               });
-              if (!hasCloudOwner) {
-                const ct = res.headers.get('content-type') || '';
-                if (res.ok && ct.includes('application/json')) {
-                  lastOk = true;
-                  showFeedback('บันทึกแล้ว (เชื่อมต่อ Google เพื่อบันทึกถาวร)');
-                } else if (res.status === 401 || res.status === 413 || res.status >= 500) {
-                  lastOk = false;
-                  showFeedback('บันทึกไม่สำเร็จ');
-                }
+              const ct = res.headers.get('content-type') || '';
+              if (res.ok && ct.includes('application/json')) {
+                lastOk = true;
+                showFeedback('บันทึกถาวรแล้ว');
+              } else {
+                lastOk = false;
+                showFeedback('บันทึกไม่สำเร็จ');
               }
             } catch {
               try {
                 localStorage.setItem('pink_lace_static_config', JSON.stringify(payload));
-                if (!hasCloudOwner) {
-                  lastOk = true;
-                  showFeedback('บันทึกในเครื่องแล้ว');
-                }
+                lastOk = true;
+                showFeedback('บันทึกในเครื่องแล้ว');
               } catch {
-                if (!hasCloudOwner) {
-                  lastOk = false;
-                  showFeedback('บันทึกไม่สำเร็จ');
-                }
+                lastOk = false;
+                showFeedback('บันทึกไม่สำเร็จ');
               }
             }
           } while (saveDirtyRef.current);
@@ -487,28 +415,41 @@ export default function App() {
   const handleDeleteReview = useCallback(
     async (reviewId: string) => {
       if (!adminPin) return;
-      const currentOwner = auth.currentUser;
-      const ownerReady =
-        currentOwner?.emailVerified && currentOwner.email === OWNER_ADMIN_EMAIL
-          ? currentOwner
-          : await handleConnectGoogle();
-      if (!ownerReady) return;
-
       const nextLocal = reviews.filter((item) => item.id !== reviewId);
       try {
-        await deleteCloudReview(reviewId);
-        setReviews(nextLocal);
-        setConfirmDeleteReviewId(null);
-        showFeedback('ลบรีวิวถาวรแล้ว');
-        void fetch(`/api/reviews/${encodeURIComponent(reviewId)}`, {
+        const res = await fetch(`/api/reviews/${encodeURIComponent(reviewId)}`, {
           method: 'DELETE',
+          cache: 'no-store',
           headers: { 'x-admin-pin': adminPin },
-        }).catch(() => {});
+        });
+        const ct = res.headers.get('content-type') || '';
+        if (res.ok && ct.includes('application/json')) {
+          const data = (await res.json()) as { reviews?: ReviewItem[] };
+          setReviews(Array.isArray(data.reviews) ? data.reviews : nextLocal);
+          setConfirmDeleteReviewId(null);
+          showFeedback('ลบรีวิวถาวรแล้ว');
+          return;
+        }
+        throw new Error('Delete failed');
       } catch {
+        const isExported = Boolean(
+          (window as unknown as { __EXPORTED_SITE_DATA__?: SiteDataResponse }).__EXPORTED_SITE_DATA__,
+        );
+        if (isExported) {
+          setReviews(nextLocal);
+          try {
+            localStorage.setItem('pink_lace_static_reviews', JSON.stringify(nextLocal));
+          } catch {
+            // Ignore quota errors
+          }
+          setConfirmDeleteReviewId(null);
+          showFeedback('ลบรีวิวแล้ว');
+          return;
+        }
         showFeedback('ลบรีวิวไม่สำเร็จ กรุณาลองใหม่');
       }
     },
-    [adminPin, handleConnectGoogle, reviews, showFeedback],
+    [adminPin, reviews, showFeedback],
   );
 
   const handleExportZip = useCallback(async () => {
@@ -571,10 +512,6 @@ export default function App() {
     if (savingDock) return;
     setSavingDock(true);
     try {
-      if (!isCloudOwner) {
-        const user = await handleConnectGoogle();
-        if (!user) return;
-      }
       await handleCommitConfig();
     } finally {
       setSavingDock(false);
@@ -1471,36 +1408,6 @@ export default function App() {
         <footer className="mt-4 flex flex-col items-center gap-3 pb-4">
           {isAdmin ? (
             <div className="flex w-full flex-col items-center gap-2.5 rounded-3xl border border-pink-200 bg-white/95 p-3.5 shadow-md backdrop-blur-md">
-              <div className="flex w-full items-center justify-between gap-2 rounded-2xl border border-pink-100 bg-[#FFF8FA] px-3 py-2 text-xs">
-                <span className="inline-flex min-w-0 items-center gap-1.5 font-medium text-[#6D3B4E]">
-                  <Cloud className="h-3.5 w-3.5 shrink-0 text-[#DF749D]" />
-                  <span className="truncate">
-                    {isCloudOwner
-                      ? `บันทึกถาวรออนไลน์ (${firebaseUser?.email})`
-                      : firebaseUser
-                        ? `บัญชีไม่ตรง (${firebaseUser.email})`
-                        : 'ยังไม่ได้เชื่อมต่อ Google เพื่อบันทึกถาวร'}
-                  </span>
-                </span>
-                {isCloudOwner ? (
-                  <button
-                    type="button"
-                    onClick={() => void signOut(auth)}
-                    className="shrink-0 rounded-xl border border-pink-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-[#8D5F71] hover:bg-pink-50"
-                  >
-                    สลับบัญชี
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => void handleConnectGoogle()}
-                    className="shrink-0 rounded-xl bg-[#EC8FB2] px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-[#E27CA3]"
-                  >
-                    เชื่อมต่อ Google
-                  </button>
-                )}
-              </div>
-
               <div className="flex flex-wrap items-center justify-center gap-2">
                 <button
                   type="button"
@@ -1642,8 +1549,6 @@ export default function App() {
         target={editorTarget}
         config={displayConfig}
         adminPin={adminPin || ''}
-        firebaseUser={firebaseUser}
-        onConnectGoogle={handleConnectGoogle}
         onClose={() => {
           setEditorTarget(null);
           setMinimizedTarget(null);
